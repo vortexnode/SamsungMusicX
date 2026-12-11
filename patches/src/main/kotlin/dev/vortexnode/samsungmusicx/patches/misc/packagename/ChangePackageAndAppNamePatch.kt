@@ -21,7 +21,6 @@ import java.io.File
 private const val DEFAULT_PACKAGE_NAME = "dev.vortexnode.samsungmusicx"
 private const val DEFAULT_APP_NAME = "SamsungMusicX"
 private const val STOCK_APP_NAME = "Samsung Music"
-private const val OPTION_CUSTOM = "__custom__"
 private const val ICON_SAMSUNGMUSICX = "samsungmusicx"
 private const val ICON_STOCK = "stock"
 private const val STOCK_C2D_PERMISSION = "com.samsung.android.app.music.permission.C2D_MESSAGE"
@@ -77,19 +76,10 @@ val changePackageAndAppNamePatch = resourcePatch(
         values = mapOf(
             "SamsungMusicX (dev.vortexnode.samsungmusicx)" to DEFAULT_PACKAGE_NAME,
             "Original (com.sec.android.app.music)" to STOCK_PACKAGE_NAME,
-            "Custom (enter below)" to OPTION_CUSTOM,
         ),
         title = "Package name",
-        description = "Choose between SamsungMusicX (default), original Samsung Music, or Custom.",
+        description = "Choose SamsungMusicX (default), original Samsung Music, or enter a custom package name.",
         required = true,
-    )
-
-    val customPackageNameOption = stringOption(
-        key = "customPackageName",
-        default = "",
-        title = "Custom package name",
-        description = "Used only when Package name is set to Custom (e.g. com.example.musicx).",
-        required = false,
     )
 
     val appNameOption = stringOption(
@@ -98,19 +88,10 @@ val changePackageAndAppNamePatch = resourcePatch(
         values = mapOf(
             "SamsungMusicX" to DEFAULT_APP_NAME,
             "Samsung Music (Original)" to STOCK_APP_NAME,
-            "Custom (enter below)" to OPTION_CUSTOM,
         ),
         title = "App name",
-        description = "Choose between SamsungMusicX (default), original Samsung Music, or Custom.",
+        description = "Choose SamsungMusicX (default), original Samsung Music, or enter a custom app name.",
         required = true,
-    )
-
-    val customAppNameOption = stringOption(
-        key = "customAppName",
-        default = "",
-        title = "Custom app name",
-        description = "Used only when App name is set to Custom.",
-        required = false,
     )
 
     val appIconOption = stringOption(
@@ -125,34 +106,11 @@ val changePackageAndAppNamePatch = resourcePatch(
         required = true,
     )
 
-    fun resolvePackageName(): String {
-        val selected = packageNameOption.value?.trim().orEmpty()
-        if (selected == OPTION_CUSTOM) {
-            val custom = customPackageNameOption.value?.trim().orEmpty()
-            if (custom.isEmpty() || !custom.contains('.')) {
-                throw PatchException("Custom package name must be a valid package identifier (e.g. com.example.musicx).")
-            }
-            return custom
-        }
-        return selected.ifEmpty { DEFAULT_PACKAGE_NAME }
-    }
-
-    fun resolveAppName(): String {
-        val selected = appNameOption.value?.trim().orEmpty()
-        if (selected == OPTION_CUSTOM) {
-            val custom = customAppNameOption.value?.trim().orEmpty()
-            if (custom.isEmpty()) {
-                throw PatchException("Custom app name cannot be empty when App name is set to Custom.")
-            }
-            return custom
-        }
-        return selected.ifEmpty { DEFAULT_APP_NAME }
-    }
-
     dependsOn(
         bytecodePatch {
             execute {
-                val targetPkg = resolvePackageName()
+                val targetPkg = packageNameOption.value?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: throw PatchException("Package name cannot be empty.")
                 val renamePackage = targetPkg != STOCK_PACKAGE_NAME
 
                 classDefForEach { classDef ->
@@ -218,8 +176,10 @@ val changePackageAndAppNamePatch = resourcePatch(
     )
 
     execute {
-        val targetPkg = resolvePackageName()
-        val targetAppName = resolveAppName()
+        val targetPkg = packageNameOption.value?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw PatchException("Package name cannot be empty.")
+        val targetAppName = appNameOption.value?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw PatchException("App name cannot be empty.")
         val selectedIcon = appIconOption.value?.trim() ?: ICON_SAMSUNGMUSICX
 
         // 1. Update AndroidManifest.xml (labels, package, permissions, authorities, actions, and disable One UI runtime.manifest.overlay)

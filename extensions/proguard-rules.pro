@@ -1,0 +1,1 @@
+-keep class dev.vortexnode.samsungmusicx.extension.** { *; }

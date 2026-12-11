@@ -1,12 +1,5 @@
 rootProject.name = "SamsungMusicX"
 
-dependencyResolutionManagement {
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
-
 pluginManagement {
     repositories {
         gradlePluginPortal()
@@ -25,4 +18,12 @@ pluginManagement {
 
 plugins {
     id("app.morphe.patches") version "2.1.0"
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+
+settings {
+    extensions {
+        defaultNamespace = "dev.vortexnode.samsungmusicx.extension"
+        proguardFiles(rootProject.projectDir.resolve("extensions/proguard-rules.pro").toString())
+    }
 }
