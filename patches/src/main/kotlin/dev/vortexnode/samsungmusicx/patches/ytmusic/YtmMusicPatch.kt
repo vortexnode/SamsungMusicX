@@ -7,6 +7,7 @@ import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
+import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import dev.vortexnode.samsungmusicx.patches.shared.STOCK_PACKAGE_NAME
 import dev.vortexnode.samsungmusicx.patches.shared.TARGET_VERSION
@@ -124,8 +125,10 @@ val ytMusicHomePatch = bytecodePatch(
             """.trimIndent(),
         )
 
-        // 4. Intercept onCreateView in musiclibrary/ui/k to render YtmHomeView
+        // 4. Make musiclibrary/ui/k concrete and intercept onCreateView to render YtmHomeView
         val baseFragClass = mutableClassDefBy("Lcom/samsung/android/app/musiclibrary/ui/k;")
+        baseFragClass.accessFlags = baseFragClass.accessFlags and AccessFlags.ABSTRACT.value.inv()
+
         val onCreateViewMethod = baseFragClass.methods.firstOrNull { method ->
             method.name == "onCreateView" &&
                 method.parameterTypes.size == 3
