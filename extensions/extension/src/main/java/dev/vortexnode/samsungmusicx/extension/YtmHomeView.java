@@ -1,0 +1,472 @@
+package dev.vortexnode.samsungmusicx.extension;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class YtmHomeView {
+
+    private static final ExecutorService NET_EXEC = Executors.newFixedThreadPool(4);
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final LruCache<String, Bitmap> THUMB_CACHE = new LruCache<>(80);
+
+    private YtmHomeView() {
+    }
+
+    public static View createView(Context context) {
+        boolean ru = isRu();
+        ScrollView scroll = new ScrollView(context);
+        scroll.setBackgroundColor(Color.parseColor("#010101"));
+        scroll.setFillViewport(true);
+
+        LinearLayout root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 96));
+
+        LinearLayout headerCard = new LinearLayout(context);
+        headerCard.setOrientation(LinearLayout.VERTICAL);
+        headerCard.setBackground(roundedBg(Color.parseColor("#17171A"), dp(context, 18)));
+        headerCard.setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14));
+
+        LinearLayout titleRow = new LinearLayout(context);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView badge = new TextView(context);
+        badge.setText("\u25B6");
+        badge.setTextColor(Color.WHITE);
+        badge.setTextSize(12f);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(roundedBg(Color.parseColor("#FF0033"), dp(context, 14)));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(context, 28), dp(context, 28));
+        badgeLp.rightMargin = dp(context, 10);
+        titleRow.addView(badge, badgeLp);
+
+        TextView brand = new TextView(context);
+        brand.setText("YouTube Music");
+        brand.setTextColor(Color.WHITE);
+        brand.setTextSize(18f);
+        brand.setTypeface(null, Typeface.BOLD);
+        titleRow.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView statusView = new TextView(context);
+        statusView.setTextSize(12f);
+        titleRow.addView(statusView);
+
+        headerCard.addView(titleRow);
+
+        LinearLayout actionsRow = new LinearLayout(context);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        actLp.topMargin = dp(context, 12);
+
+        TextView authBtn = makePillButton(context, "", Color.parseColor("#FF0033"), Color.WHITE);
+        TextView linkBtn = makePillButton(context, ru ? "По ссылке" : "Open URL", Color.parseColor("#27272D"), Color.WHITE);
+        TextView refreshBtn = makePillButton(context, ru ? "Обновить" : "Refresh", Color.parseColor("#27272D"), Color.WHITE);
+
+        LinearLayout.LayoutParams btnLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btnLp1.rightMargin = dp(context, 8);
+        LinearLayout.LayoutParams btnLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btnLp2.rightMargin = dp(context, 8);
+        LinearLayout.LayoutParams btnLp3 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+
+        actionsRow.addView(authBtn, btnLp1);
+        actionsRow.addView(linkBtn, btnLp2);
+        actionsRow.addView(refreshBtn, btnLp3);
+        headerCard.addView(actionsRow, actLp);
+
+        LinearLayout.LayoutParams hcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        hcLp.bottomMargin = dp(context, 14);
+        root.addView(headerCard, hcLp);
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(context);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(context);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipScroll.addView(chipRow);
+        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        csLp.bottomMargin = dp(context, 12);
+        root.addView(chipScroll, csLp);
+
+        ProgressBar loader = new ProgressBar(context);
+        LinearLayout.LayoutParams loaderLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        loaderLp.gravity = Gravity.CENTER_HORIZONTAL;
+        loaderLp.topMargin = dp(context, 20);
+        loaderLp.bottomMargin = dp(context, 12);
+        root.addView(loader, loaderLp);
+
+        LinearLayout feedContainer = new LinearLayout(context);
+        feedContainer.setOrientation(LinearLayout.VERTICAL);
+        root.addView(feedContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        Runnable updateHeaderState = () -> {
+            boolean loggedIn = YtmAuthStore.isLoggedIn(context);
+            statusView.setText(loggedIn ? (ru ? "Вход выполнен" : "Signed in") : (ru ? "Гость" : "Guest"));
+            statusView.setTextColor(loggedIn ? Color.parseColor("#6EE7B7") : Color.parseColor("#9A9AA3"));
+            authBtn.setText(loggedIn ? (ru ? "Выйти" : "Sign out") : (ru ? "Войти в Google" : "Sign in"));
+            authBtn.setBackground(roundedBg(
+                    loggedIn ? Color.parseColor("#2A2A32") : Color.parseColor("#FF0033"),
+                    dp(context, 20)
+            ));
+        };
+
+        final String[] activeChipParams = {null};
+        Runnable loadFeed = new Runnable() {
+            @Override
+            public void run() {
+                updateHeaderState.run();
+                loader.setVisibility(View.VISIBLE);
+                feedContainer.removeAllViews();
+                String chipParams = activeChipParams[0];
+
+                NET_EXEC.execute(() -> {
+                    YtmApiClient.YtmHomeFeed home = null;
+                    List<YtmApiClient.YtmItem> playlists = null;
+                    String error = null;
+                    try {
+                        home = YtmApiClient.fetchHome(context, chipParams);
+                        if (YtmAuthStore.isLoggedIn(context) && chipParams == null) {
+                            playlists = YtmApiClient.fetchMyPlaylists(context);
+                        }
+                    } catch (Exception e) {
+                        error = e.getMessage();
+                    }
+                    final YtmApiClient.YtmHomeFeed fHome = home;
+                    final List<YtmApiClient.YtmItem> fPlaylists = playlists;
+                    final String fError = error;
+
+                    MAIN.post(() -> {
+                        loader.setVisibility(View.GONE);
+                        if (fError != null && (fHome == null || fHome.sections.isEmpty())) {
+                            TextView err = new TextView(context);
+                            err.setText((ru ? "Не удалось загрузить ленту: " : "Failed to load feed: ") + fError);
+                            err.setTextColor(Color.parseColor("#F87171"));
+                            err.setPadding(dp(context, 8), dp(context, 16), dp(context, 8), dp(context, 16));
+                            feedContainer.addView(err);
+                            return;
+                        }
+
+                        if (fHome != null && !fHome.chips.isEmpty()) {
+                            renderChips(context, chipRow, fHome.chips, activeChipParams, this);
+                        }
+
+                        if (fPlaylists != null && !fPlaylists.isEmpty()) {
+                            addCarouselSection(
+                                    context,
+                                    feedContainer,
+                                    ru ? "Мои плейлисты и избранное" : "My playlists & likes",
+                                    fPlaylists
+                            );
+                        }
+
+                        if (fHome != null) {
+                            for (YtmApiClient.YtmSection sec : fHome.sections) {
+                                addCarouselSection(context, feedContainer, sec.title, sec.items);
+                            }
+                        }
+                    });
+                });
+            }
+        };
+
+        authBtn.setOnClickListener(v -> {
+            if (YtmAuthStore.isLoggedIn(context)) {
+                YtmAuthStore.clear(context);
+                activeChipParams[0] = null;
+                Toast.makeText(context, ru ? "Вышли из YouTube Music" : "Signed out", Toast.LENGTH_SHORT).show();
+                loadFeed.run();
+            } else {
+                Intent i = new Intent(context, YtmAuthActivity.class);
+                context.startActivity(i);
+            }
+        });
+
+        linkBtn.setOnClickListener(v -> showOpenUrlDialog(context));
+        refreshBtn.setOnClickListener(v -> loadFeed.run());
+
+        scroll.addView(root);
+        scroll.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                updateHeaderState.run();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+            }
+        });
+
+        loadFeed.run();
+        return scroll;
+    }
+
+    private static void renderChips(
+            Context context,
+            LinearLayout chipRow,
+            List<YtmApiClient.YtmChip> chips,
+            String[] activeChipParams,
+            Runnable reload
+    ) {
+        boolean ru = isRu();
+        chipRow.removeAllViews();
+
+        TextView allChip = makePillButton(
+                context,
+                ru ? "Главная" : "Home",
+                activeChipParams[0] == null ? Color.WHITE : Color.parseColor("#232329"),
+                activeChipParams[0] == null ? Color.BLACK : Color.WHITE
+        );
+        LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        allLp.rightMargin = dp(context, 8);
+        allChip.setOnClickListener(v -> {
+            activeChipParams[0] = null;
+            reload.run();
+        });
+        chipRow.addView(allChip, allLp);
+
+        for (YtmApiClient.YtmChip chip : chips) {
+            boolean selected = chip.params.equals(activeChipParams[0]);
+            TextView tv = makePillButton(
+                    context,
+                    chip.title,
+                    selected ? Color.WHITE : Color.parseColor("#232329"),
+                    selected ? Color.BLACK : Color.WHITE
+            );
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            lp.rightMargin = dp(context, 8);
+            tv.setOnClickListener(v -> {
+                activeChipParams[0] = chip.params;
+                reload.run();
+            });
+            chipRow.addView(tv, lp);
+        }
+    }
+
+    private static void addCarouselSection(
+            Context context,
+            LinearLayout parent,
+            String title,
+            List<YtmApiClient.YtmItem> items
+    ) {
+        if (items == null || items.isEmpty()) return;
+
+        if (title != null && !title.isEmpty()) {
+            TextView hdr = new TextView(context);
+            hdr.setText(title);
+            hdr.setTextColor(Color.WHITE);
+            hdr.setTextSize(17f);
+            hdr.setTypeface(null, Typeface.BOLD);
+            LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            hLp.topMargin = dp(context, 10);
+            hLp.bottomMargin = dp(context, 10);
+            parent.addView(hdr, hLp);
+        }
+
+        HorizontalScrollView hs = new HorizontalScrollView(context);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        hs.addView(row);
+
+        for (YtmApiClient.YtmItem item : items) {
+            LinearLayout card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(context, 134), ViewGroup.LayoutParams.WRAP_CONTENT);
+            cLp.rightMargin = dp(context, 12);
+
+            ImageView img = new ImageView(context);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            img.setBackground(roundedBg(Color.parseColor("#1D1D22"), dp(context, 14)));
+            img.setClipToOutline(true);
+            LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(dp(context, 134), dp(context, 134));
+            imgLp.bottomMargin = dp(context, 6);
+            card.addView(img, imgLp);
+
+            if (!item.thumbUrl.isEmpty()) {
+                loadThumb(img, item.thumbUrl);
+            }
+
+            TextView t = new TextView(context);
+            t.setText(item.title);
+            t.setTextColor(Color.WHITE);
+            t.setTextSize(13f);
+            t.setTypeface(null, Typeface.BOLD);
+            t.setMaxLines(2);
+            t.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(t);
+
+            if (!item.subtitle.isEmpty()) {
+                TextView sub = new TextView(context);
+                sub.setText(item.subtitle);
+                sub.setTextColor(Color.parseColor("#9A9AA3"));
+                sub.setTextSize(11f);
+                sub.setMaxLines(1);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                card.addView(sub);
+            }
+
+            card.setOnClickListener(v -> openItem(context, item));
+            row.addView(card, cLp);
+        }
+
+        LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        hsLp.bottomMargin = dp(context, 14);
+        parent.addView(hs, hsLp);
+    }
+
+    private static void openItem(Context context, YtmApiClient.YtmItem item) {
+        String target = !item.browseId.isEmpty() ? item.browseId : item.playlistId;
+        if (!target.isEmpty()) {
+            Intent i = new Intent(context, YtmPlaylistActivity.class);
+            i.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, target);
+            i.putExtra(YtmPlaylistActivity.EXTRA_TITLE, item.title);
+            context.startActivity(i);
+            return;
+        }
+        boolean ru = isRu();
+        Toast.makeText(
+                context,
+                item.title + (ru ? " (стриминг трека добавим на следующем шаге)" : " (streaming coming in next step)"),
+                Toast.LENGTH_SHORT
+        ).show();
+    }
+
+    private static void showOpenUrlDialog(Context context) {
+        boolean ru = isRu();
+        EditText input = new EditText(context);
+        input.setHint("https://music.youtube.com/playlist?list=...");
+        input.setSingleLine(true);
+
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(context, 18);
+        box.setPadding(pad, dp(context, 10), pad, 0);
+        box.addView(input);
+
+        new AlertDialog.Builder(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(ru ? "Открыть плейлист YT Music" : "Open YT Music playlist")
+                .setView(box)
+                .setPositiveButton(ru ? "Открыть" : "Open", (d, w) -> {
+                    String raw = input.getText().toString().trim();
+                    if (!raw.isEmpty()) {
+                        Intent i = new Intent(context, YtmPlaylistActivity.class);
+                        i.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, raw);
+                        i.putExtra(YtmPlaylistActivity.EXTRA_TITLE, "YouTube Music");
+                        context.startActivity(i);
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private static void loadThumb(ImageView img, String url) {
+        img.setTag(url);
+        Bitmap cached = THUMB_CACHE.get(url);
+        if (cached != null) {
+            img.setImageBitmap(cached);
+            return;
+        }
+        NET_EXEC.execute(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                try (InputStream is = conn.getInputStream()) {
+                    Bitmap bmp = BitmapFactory.decodeStream(is);
+                    if (bmp != null) {
+                        THUMB_CACHE.put(url, bmp);
+                        MAIN.post(() -> {
+                            if (url.equals(img.getTag())) {
+                                img.setImageBitmap(bmp);
+                            }
+                        });
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private static TextView makePillButton(Context context, String text, int bgColor, int textColor) {
+        TextView tv = new TextView(context);
+        tv.setText(text);
+        tv.setTextColor(textColor);
+        tv.setTextSize(13f);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setBackground(roundedBg(bgColor, dp(context, 20)));
+        tv.setPadding(dp(context, 14), dp(context, 8), dp(context, 14), dp(context, 8));
+        tv.setSingleLine(true);
+        return tv;
+    }
+
+    private static GradientDrawable roundedBg(int color, int radiusPx) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(radiusPx);
+        return d;
+    }
+
+    private static boolean isRu() {
+        return "ru".equalsIgnoreCase(Locale.getDefault().getLanguage());
+    }
+
+    private static int dp(Context context, int v) {
+        return (int) (v * context.getResources().getDisplayMetrics().density);
+    }
+}
