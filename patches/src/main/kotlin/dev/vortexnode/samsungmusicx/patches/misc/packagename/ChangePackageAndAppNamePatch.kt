@@ -1,5 +1,6 @@
 package dev.vortexnode.samsungmusicx.patches.misc.packagename
 
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
@@ -19,9 +20,12 @@ import java.io.File
 
 private const val DEFAULT_PACKAGE_NAME = "dev.vortexnode.samsungmusicx"
 private const val DEFAULT_APP_NAME = "SamsungMusicX"
+private const val STOCK_APP_NAME = "Samsung Music"
 private const val ICON_SAMSUNGMUSICX = "samsungmusicx"
 private const val ICON_STOCK = "stock"
 private const val STOCK_C2D_PERMISSION = "com.samsung.android.app.music.permission.C2D_MESSAGE"
+private const val RUNTIME_MANIFEST_META = "runtime.manifest.overlay"
+private const val USER_UTIL_CLASS = "Lcom/samsung/android/app/musiclibrary/ui/util/b;"
 
 private val APP_NAME_RESOURCE_KEYS = setOf(
     "brand_name",
@@ -29,6 +33,7 @@ private val APP_NAME_RESOURCE_KEYS = setOf(
     "short_app_name",
     "app_name",
     "app_name_for_galaxy",
+    "edge_brand_name",
 )
 
 private val ICON_RESOURCE_CANDIDATES = mapOf(
@@ -67,16 +72,24 @@ val changePackageAndAppNamePatch = resourcePatch(
     val packageNameOption = stringOption(
         key = "packageName",
         default = DEFAULT_PACKAGE_NAME,
+        values = mapOf(
+            "SamsungMusicX (dev.vortexnode.samsungmusicx)" to DEFAULT_PACKAGE_NAME,
+            "Original (com.sec.android.app.music)" to STOCK_PACKAGE_NAME,
+        ),
         title = "Package name",
-        description = "The isolated package name for SamsungMusicX.",
+        description = "Choose between the isolated SamsungMusicX package name (default) or the original Samsung Music package name.",
         required = true,
     )
 
     val appNameOption = stringOption(
         key = "appName",
         default = DEFAULT_APP_NAME,
+        values = mapOf(
+            "SamsungMusicX" to DEFAULT_APP_NAME,
+            "Samsung Music (Original)" to STOCK_APP_NAME,
+        ),
         title = "App name",
-        description = "The display name shown in the launcher and Android Settings.",
+        description = "Choose between SamsungMusicX (default) or the original Samsung Music name.",
         required = true,
     )
 
@@ -97,9 +110,26 @@ val changePackageAndAppNamePatch = resourcePatch(
             execute {
                 val targetPkg = packageNameOption.value?.trim()
                     ?: throw PatchException("Invalid packageName option.")
-                if (targetPkg == STOCK_PACKAGE_NAME) return@execute
+                val renamePackage = targetPkg != STOCK_PACKAGE_NAME
 
                 classDefForEach { classDef ->
+                    // ActivityManager.getCurrentUser() throws SecurityException on re-signed APKs,
+                    // causing musiclibrary/ui/util/b.l() to return false and hide Lock screen music.
+                    if (classDef.type == USER_UTIL_CLASS) {
+                        val mutableClass = mutableClassDefBy(classDef)
+                        mutableClass.methods.firstOrNull {
+                            it.name == "l" && it.parameterTypes.isEmpty() && it.returnType == "Z"
+                        }?.addInstructions(
+                            0,
+                            """
+                            const/4 v0, 0x1
+                            return v0
+                            """.trimIndent(),
+                        )
+                    }
+
+                    if (!renamePackage) return@classDefForEach
+
                     val mutableClass by lazy { mutableClassDefBy(classDef) }
                     classDef.methods.forEach methodLoop@{ method ->
                         val implementation = method.implementation ?: return@methodLoop
@@ -151,10 +181,20 @@ val changePackageAndAppNamePatch = resourcePatch(
             ?: throw PatchException("Invalid appName option.")
         val selectedIcon = appIconOption.value?.trim() ?: ICON_SAMSUNGMUSICX
 
-        // 1. Update AndroidManifest.xml
-        if (targetPkg != STOCK_PACKAGE_NAME) {
-            document("AndroidManifest.xml").use { doc ->
-                val manifest = doc.documentElement
+        // 1. Update AndroidManifest.xml (package, permissions, authorities, actions, and disable One UI runtime.manifest.overlay)
+        document("AndroidManifest.xml").use { doc ->
+            val manifest = doc.documentElement
+
+            // Remove One UI runtime.manifest.overlay so One UI Home does not override launcher label with short_app_name ("Music")
+            val metaNodes = doc.getElementsByTagName("meta-data")
+            for (i in metaNodes.length - 1 downTo 0) {
+                val el = metaNodes.item(i) as? Element ?: continue
+                if (el.getAttribute("android:name") == RUNTIME_MANIFEST_META) {
+                    el.parentNode?.removeChild(el)
+                }
+            }
+
+            if (targetPkg != STOCK_PACKAGE_NAME) {
                 manifest.setAttribute("package", targetPkg)
 
                 fun rewritePackagePrefix(value: String): String {
@@ -208,7 +248,7 @@ val changePackageAndAppNamePatch = resourcePatch(
             }
         }
 
-        // 2. Update brand_name, brand_name_for_jpn, short_app_name (One UI runtime-manifest launcher label), app_name, app_name_for_galaxy
+        // 2. Update brand_name, brand_name_for_jpn, short_app_name, app_name, app_name_for_galaxy, edge_brand_name
         val resDir = get("res")
         resDir.listFiles()
             ?.filter { it.isDirectory && it.name.startsWith("values") }
@@ -226,24 +266,22 @@ val changePackageAndAppNamePatch = resourcePatch(
             }
 
         // 3. Update searchable, shortcuts, and theme metadata XMLs in res/
-        if (targetPkg != STOCK_PACKAGE_NAME) {
-            if (resDir.exists()) {
-                resDir.walkTopDown()
-                    .filter { it.isFile && it.extension == "xml" && !it.parentFile.name.startsWith("values") }
-                    .forEach { xmlFile ->
-                        val text = xmlFile.readText()
-                        if (!text.contains(STOCK_PACKAGE_NAME)) return@forEach
-                        val updated = text
-                            .replace("TargetPackageName=\"$STOCK_PACKAGE_NAME\"", "TargetPackageName=\"$targetPkg\"")
-                            .replace("android:targetPackage=\"$STOCK_PACKAGE_NAME\"", "android:targetPackage=\"$targetPkg\"")
-                            .replace("android:searchSuggestAuthority=\"$STOCK_PACKAGE_NAME.", "android:searchSuggestAuthority=\"$targetPkg.")
-                            .replace("android:searchSuggestIntentAction=\"$STOCK_PACKAGE_NAME.", "android:searchSuggestIntentAction=\"$targetPkg.")
-                            .replace("android:action=\"$STOCK_PACKAGE_NAME.", "android:action=\"$targetPkg.")
-                        if (updated != text) {
-                            xmlFile.writeText(updated)
-                        }
+        if (targetPkg != STOCK_PACKAGE_NAME && resDir.exists()) {
+            resDir.walkTopDown()
+                .filter { it.isFile && it.extension == "xml" && !it.parentFile.name.startsWith("values") }
+                .forEach { xmlFile ->
+                    val text = xmlFile.readText()
+                    if (!text.contains(STOCK_PACKAGE_NAME)) return@forEach
+                    val updated = text
+                        .replace("TargetPackageName=\"$STOCK_PACKAGE_NAME\"", "TargetPackageName=\"$targetPkg\"")
+                        .replace("android:targetPackage=\"$STOCK_PACKAGE_NAME\"", "android:targetPackage=\"$targetPkg\"")
+                        .replace("android:searchSuggestAuthority=\"$STOCK_PACKAGE_NAME.", "android:searchSuggestAuthority=\"$targetPkg.")
+                        .replace("android:searchSuggestIntentAction=\"$STOCK_PACKAGE_NAME.", "android:searchSuggestIntentAction=\"$targetPkg.")
+                        .replace("android:action=\"$STOCK_PACKAGE_NAME.", "android:action=\"$targetPkg.")
+                    if (updated != text) {
+                        xmlFile.writeText(updated)
                     }
-            }
+                }
         }
 
         // 4. Replace adaptive + legacy launcher icons when selected
