@@ -1,5 +1,8 @@
 package dev.vortexnode.samsungmusicx.patches.misc.packagename
 
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.patcher.patch.AppTarget
+import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.bytecodePatch
@@ -7,7 +10,7 @@ import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.patch.stringOption
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction21c
-import com.android.tools.smali.dexlib2.iface.instruction.Instruction21c
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction21c
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
 import dev.vortexnode.samsungmusicx.patches.shared.STOCK_PACKAGE_NAME
@@ -44,7 +47,13 @@ val changePackageAndAppNamePatch = resourcePatch(
     name = "Change package and app name",
     description = "Isolates SamsungMusicX from stock Samsung Music by renaming the package, app name, providers, permissions, shortcuts, and launcher icon.",
 ) {
-    compatibleWith(STOCK_PACKAGE_NAME(TARGET_VERSION))
+    compatibleWith(
+        Compatibility(
+            name = "Samsung Music",
+            packageName = STOCK_PACKAGE_NAME,
+            targets = listOf(AppTarget(version = TARGET_VERSION)),
+        ),
+    )
 
     val packageNameOption = stringOption(
         key = "packageName",
