@@ -1,1 +1,3 @@
+-dontobfuscate
 -keep class dev.vortexnode.samsungmusicx.extension.** { *; }
+-keepclassmembers class dev.vortexnode.samsungmusicx.extension.** { *; }
