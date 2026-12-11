@@ -1,0 +1,246 @@
+package dev.vortexnode.samsungmusicx.patches.misc.packagename
+
+import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.booleanOption
+import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.resourcePatch
+import app.morphe.patcher.patch.stringOption
+import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction21c
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction21c
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
+import dev.vortexnode.samsungmusicx.patches.shared.STOCK_PACKAGE_NAME
+import dev.vortexnode.samsungmusicx.patches.shared.TARGET_VERSION
+import org.w3c.dom.Element
+import java.io.File
+
+private const val DEFAULT_PACKAGE_NAME = "dev.vortexnode.samsungmusicx"
+private const val DEFAULT_APP_NAME = "SamsungMusicX"
+private const val STOCK_C2D_PERMISSION = "com.samsung.android.app.music.permission.C2D_MESSAGE"
+
+private val ICON_RESOURCE_CANDIDATES = mapOf(
+    "-I.png" to listOf("res/-I.png", "res/mipmap-hdpi/music_icon.png"),
+    "lp.png" to listOf("res/lp.png", "res/mipmap-xxhdpi/music_icon.png"),
+    "3i.png" to listOf("res/3i.png", "res/drawable-mdpi/samsung_music_background.png"),
+    "88.png" to listOf("res/88.png", "res/drawable-xhdpi/samsung_music_background.png"),
+    "Xe.png" to listOf("res/Xe.png", "res/drawable-xxhdpi/samsung_music_background.png"),
+    "CN.png" to listOf("res/CN.png", "res/drawable-mdpi/samsung_music_foreground.png"),
+    "2O.png" to listOf("res/2O.png", "res/drawable-xhdpi/samsung_music_foreground.png"),
+    "yF.png" to listOf("res/yF.png", "res/drawable-xxhdpi/samsung_music_foreground.png"),
+    "pt.png" to listOf("res/pt.png", "res/drawable-mdpi/samsung_music_monochrome.png"),
+    "7N.png" to listOf("res/7N.png", "res/drawable-xhdpi/samsung_music_monochrome.png"),
+    "ds.png" to listOf("res/ds.png", "res/drawable-xxhdpi/samsung_music_monochrome.png"),
+)
+
+private val STORE_URL_MARKERS = listOf(
+    "market://details?id=$STOCK_PACKAGE_NAME",
+    "play.google.com/store/apps/details?id=$STOCK_PACKAGE_NAME",
+    "samsungapps://ProductDetail/$STOCK_PACKAGE_NAME",
+)
+
+@Suppress("unused")
+val changePackageAndAppNamePatch = resourcePatch(
+    name = "Change package and app name",
+    description = "Isolates SamsungMusicX from stock Samsung Music by renaming the package, app name, providers, permissions, shortcuts, and launcher icon.",
+) {
+    compatibleWith(STOCK_PACKAGE_NAME(TARGET_VERSION))
+
+    val packageNameOption = stringOption(
+        key = "packageName",
+        default = DEFAULT_PACKAGE_NAME,
+        title = "Package name",
+        description = "The isolated package name for SamsungMusicX.",
+        required = true,
+    )
+
+    val appNameOption = stringOption(
+        key = "appName",
+        default = DEFAULT_APP_NAME,
+        title = "App name",
+        description = "The display name shown in the launcher and Android Settings.",
+        required = true,
+    )
+
+    val replaceIconOption = booleanOption(
+        key = "replaceIcon",
+        default = true,
+        title = "Custom SamsungMusicX icon",
+        description = "Replaces the stock Samsung Music launcher icon with the custom SamsungMusicX icon.",
+    )
+
+    dependsOn(
+        bytecodePatch {
+            execute {
+                val targetPkg = packageNameOption.value?.trim()
+                    ?: throw PatchException("Invalid packageName option.")
+                if (targetPkg == STOCK_PACKAGE_NAME) return@execute
+
+                classDefForEach { classDef ->
+                    val mutableClass by lazy { mutableClassDefBy(classDef) }
+                    classDef.methods.forEach methodLoop@{ method ->
+                        val implementation = method.implementation ?: return@methodLoop
+                        val mutableMethod by lazy {
+                            mutableClass.methods.first {
+                                it.name == method.name &&
+                                    it.returnType == method.returnType &&
+                                    it.parameterTypes == method.parameterTypes
+                            }
+                        }
+
+                        implementation.instructions.forEachIndexed { index, instruction ->
+                            if (instruction.opcode != Opcode.CONST_STRING) return@forEachIndexed
+                            val strInst = instruction as? Instruction21c ?: return@forEachIndexed
+                            val original = (strInst.reference as? StringReference)?.string ?: return@forEachIndexed
+
+                            if (!original.contains(STOCK_PACKAGE_NAME) && original != STOCK_C2D_PERMISSION) {
+                                return@forEachIndexed
+                            }
+                            if (STORE_URL_MARKERS.any { original.contains(it) }) {
+                                return@forEachIndexed
+                            }
+
+                            val updated = original
+                                .replace(STOCK_C2D_PERMISSION, "$targetPkg.permission.C2D_MESSAGE")
+                                .replace(STOCK_PACKAGE_NAME, targetPkg)
+
+                            if (updated != original) {
+                                mutableMethod.replaceInstruction(
+                                    index,
+                                    BuilderInstruction21c(
+                                        Opcode.CONST_STRING,
+                                        strInst.registerA,
+                                        ImmutableStringReference(updated),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    )
+
+    execute {
+        val targetPkg = packageNameOption.value?.trim()
+            ?: throw PatchException("Invalid packageName option.")
+        val targetAppName = appNameOption.value?.trim()
+            ?: throw PatchException("Invalid appName option.")
+        val replaceIcon = replaceIconOption.value ?: true
+
+        // 1. Update AndroidManifest.xml
+        if (targetPkg != STOCK_PACKAGE_NAME) {
+            document("AndroidManifest.xml").use { doc ->
+                val manifest = doc.documentElement
+                manifest.setAttribute("package", targetPkg)
+
+                fun rewritePackagePrefix(value: String): String {
+                    if (value == STOCK_C2D_PERMISSION) return "$targetPkg.permission.C2D_MESSAGE"
+                    if (value.startsWith("$STOCK_PACKAGE_NAME.")) {
+                        return targetPkg + value.removePrefix(STOCK_PACKAGE_NAME)
+                    }
+                    return value
+                }
+
+                for (tag in listOf("permission", "uses-permission")) {
+                    val nodes = doc.getElementsByTagName(tag)
+                    for (i in 0 until nodes.length) {
+                        val el = nodes.item(i) as? Element ?: continue
+                        val name = el.getAttribute("android:name")
+                        if (name.isNotEmpty()) {
+                            val updated = rewritePackagePrefix(name)
+                            if (updated != name) el.setAttribute("android:name", updated)
+                        }
+                    }
+                }
+
+                val providers = doc.getElementsByTagName("provider")
+                for (i in 0 until providers.length) {
+                    val el = providers.item(i) as? Element ?: continue
+                    val authorities = el.getAttribute("android:authorities")
+                    if (authorities.contains(STOCK_PACKAGE_NAME)) {
+                        el.setAttribute("android:authorities", authorities.replace(STOCK_PACKAGE_NAME, targetPkg))
+                    }
+                    for (permAttr in listOf("android:readPermission", "android:writePermission", "android:permission")) {
+                        val perm = el.getAttribute(permAttr)
+                        if (perm.isNotEmpty()) {
+                            val updated = rewritePackagePrefix(perm)
+                            if (updated != perm) el.setAttribute(permAttr, updated)
+                        }
+                    }
+                }
+
+                for (tag in listOf("action", "category", "data")) {
+                    val nodes = doc.getElementsByTagName(tag)
+                    for (i in 0 until nodes.length) {
+                        val el = nodes.item(i) as? Element ?: continue
+                        val name = el.getAttribute("android:name")
+                        if (name.startsWith("$STOCK_PACKAGE_NAME.intent.action.") ||
+                            name.startsWith("$STOCK_PACKAGE_NAME.musicservicecommand.")
+                        ) {
+                            el.setAttribute("android:name", targetPkg + name.removePrefix(STOCK_PACKAGE_NAME))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Update brand_name & brand_name_for_jpn in res/values/strings.xml
+        document("res/values/strings.xml").use { doc ->
+            val strings = doc.getElementsByTagName("string")
+            for (i in 0 until strings.length) {
+                val el = strings.item(i) as? Element ?: continue
+                val key = el.getAttribute("name")
+                if (key == "brand_name" || key == "brand_name_for_jpn") {
+                    el.textContent = targetAppName
+                }
+            }
+        }
+
+        // 3. Update searchable, shortcuts, and theme metadata XMLs in res/
+        if (targetPkg != STOCK_PACKAGE_NAME) {
+            val resDir = get("res")
+            if (resDir.exists()) {
+                resDir.walkTopDown()
+                    .filter { it.isFile && it.extension == "xml" && !it.parentFile.name.startsWith("values") }
+                    .forEach { xmlFile ->
+                        val text = xmlFile.readText()
+                        if (!text.contains(STOCK_PACKAGE_NAME)) return@forEach
+                        val updated = text
+                            .replace("TargetPackageName=\"$STOCK_PACKAGE_NAME\"", "TargetPackageName=\"$targetPkg\"")
+                            .replace("android:targetPackage=\"$STOCK_PACKAGE_NAME\"", "android:targetPackage=\"$targetPkg\"")
+                            .replace("android:searchSuggestAuthority=\"$STOCK_PACKAGE_NAME.", "android:searchSuggestAuthority=\"$targetPkg.")
+                            .replace("android:searchSuggestIntentAction=\"$STOCK_PACKAGE_NAME.", "android:searchSuggestIntentAction=\"$targetPkg.")
+                            .replace("android:action=\"$STOCK_PACKAGE_NAME.", "android:action=\"$targetPkg.")
+                        if (updated != text) {
+                            xmlFile.writeText(updated)
+                        }
+                    }
+            }
+        }
+
+        // 4. Replace adaptive + legacy launcher icons
+        if (replaceIcon) {
+            val cl = object {}.javaClass.classLoader
+            for ((assetName, candidates) in ICON_RESOURCE_CANDIDATES) {
+                val bytes = cl.getResourceAsStream("samsungmusicx/icons/$assetName")?.use { it.readBytes() }
+                    ?: throw PatchException("Missing bundled icon asset: samsungmusicx/icons/$assetName")
+
+                var written = false
+                for (relPath in candidates) {
+                    val targetFile: File = get(relPath)
+                    if (targetFile.exists()) {
+                        targetFile.writeBytes(bytes)
+                        written = true
+                        break
+                    }
+                }
+                if (!written) {
+                    val fallback = get(candidates.first())
+                    fallback.parentFile?.mkdirs()
+                    fallback.writeBytes(bytes)
+                }
+            }
+        }
+    }
+}
