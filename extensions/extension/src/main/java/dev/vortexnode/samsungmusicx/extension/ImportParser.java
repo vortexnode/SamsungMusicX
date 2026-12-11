@@ -29,16 +29,27 @@ public final class ImportParser {
         }
 
         public String displayLabel() {
-            if (!artist.isEmpty() && !title.isEmpty()) {
-                return artist + " - " + title;
+            String cleanArtist = cleanDisplayPart(artist);
+            String cleanTitle = cleanDisplayPart(title);
+            if (!cleanArtist.isEmpty() && !cleanTitle.isEmpty()) {
+                return cleanArtist + " - " + cleanTitle;
             }
-            if (!title.isEmpty()) {
-                return title;
+            if (!cleanTitle.isEmpty()) {
+                return cleanTitle;
             }
-            if (!album.isEmpty()) {
-                return album;
+            String cleanAlbum = cleanDisplayPart(album);
+            if (!cleanAlbum.isEmpty()) {
+                return cleanAlbum;
             }
             return path;
+        }
+
+        private static String cleanDisplayPart(String s) {
+            if (s == null || s.isEmpty()) return "";
+            String out = s.replace("_-_", " - ").replace('_', ' ').trim();
+            out = out.replaceFirst("^\\s*\\d{1,3}\\s*[\\.\\)\\-_]+\\s*", "");
+            out = out.replaceAll("(?i)\\s*[\\(\\[][^\\)\\]]*\\.(ru|com|net|org|info|fm|cc|me|su|kz|ua|uz|by|top|xyz|club|music|mp3)[^\\)\\]]*[\\)\\]]", "");
+            return out.replaceAll("\\s+", " ").trim();
         }
     }
 

@@ -61,14 +61,39 @@ public final class MusicImporter {
         Uri favUri = Uri.parse("content://" + pkg + "/audio/media/favorite_tracks");
 
         Set<Long> existing = new HashSet<>();
-        try (Cursor c = cr.query(favUri, new String[]{"_id"}, null, null, null)) {
-            if (c != null) {
-                int idx = c.getColumnIndex("_id");
-                while (c.moveToNext()) {
-                    if (idx >= 0) existing.add(c.getLong(idx));
+        List<Long> duplicateRowIds = new ArrayList<>();
+        Cursor favCursor = null;
+        try {
+            try {
+                favCursor = cr.query(favUri, new String[]{"_id", "audio_id"}, null, null, null);
+            } catch (Exception e) {
+                favCursor = cr.query(favUri, new String[]{"_id"}, null, null, null);
+            }
+            if (favCursor != null) {
+                int rowIdx = favCursor.getColumnIndex("_id");
+                int audioIdx = favCursor.getColumnIndex("audio_id");
+                while (favCursor.moveToNext()) {
+                    long rowId = rowIdx >= 0 ? favCursor.getLong(rowIdx) : -1L;
+                    long audioId = audioIdx >= 0 ? favCursor.getLong(audioIdx) : rowId;
+                    if (audioId > 0) {
+                        if (!existing.add(audioId) && rowId > 0 && audioIdx >= 0) {
+                            duplicateRowIds.add(rowId);
+                        }
+                    }
                 }
             }
         } catch (Exception ignored) {
+        } finally {
+            if (favCursor != null) {
+                favCursor.close();
+            }
+        }
+
+        for (Long dupRowId : duplicateRowIds) {
+            try {
+                cr.delete(favUri, "_id=?", new String[]{String.valueOf(dupRowId)});
+            } catch (Exception ignored) {
+            }
         }
 
         List<ContentValues> toInsert = new ArrayList<>();
