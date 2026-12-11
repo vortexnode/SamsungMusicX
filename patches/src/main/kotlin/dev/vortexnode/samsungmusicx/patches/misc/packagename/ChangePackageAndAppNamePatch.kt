@@ -4,7 +4,6 @@ import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.booleanOption
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
 import app.morphe.patcher.patch.stringOption
@@ -20,7 +19,17 @@ import java.io.File
 
 private const val DEFAULT_PACKAGE_NAME = "dev.vortexnode.samsungmusicx"
 private const val DEFAULT_APP_NAME = "SamsungMusicX"
+private const val ICON_SAMSUNGMUSICX = "samsungmusicx"
+private const val ICON_STOCK = "stock"
 private const val STOCK_C2D_PERMISSION = "com.samsung.android.app.music.permission.C2D_MESSAGE"
+
+private val APP_NAME_RESOURCE_KEYS = setOf(
+    "brand_name",
+    "brand_name_for_jpn",
+    "short_app_name",
+    "app_name",
+    "app_name_for_galaxy",
+)
 
 private val ICON_RESOURCE_CANDIDATES = mapOf(
     "-I.png" to listOf("res/-I.png", "res/mipmap-hdpi/music_icon.png"),
@@ -71,11 +80,16 @@ val changePackageAndAppNamePatch = resourcePatch(
         required = true,
     )
 
-    val replaceIconOption = booleanOption(
-        key = "replaceIcon",
-        default = true,
-        title = "Custom SamsungMusicX icon",
-        description = "Replaces the stock Samsung Music launcher icon with the custom SamsungMusicX icon.",
+    val appIconOption = stringOption(
+        key = "appIcon",
+        default = ICON_SAMSUNGMUSICX,
+        values = mapOf(
+            "SamsungMusicX (X logo)" to ICON_SAMSUNGMUSICX,
+            "Original Samsung Music" to ICON_STOCK,
+        ),
+        title = "App icon",
+        description = "Choose between the SamsungMusicX icon with the X logo (default) or the original Samsung Music icon.",
+        required = true,
     )
 
     dependsOn(
@@ -135,7 +149,7 @@ val changePackageAndAppNamePatch = resourcePatch(
             ?: throw PatchException("Invalid packageName option.")
         val targetAppName = appNameOption.value?.trim()
             ?: throw PatchException("Invalid appName option.")
-        val replaceIcon = replaceIconOption.value ?: true
+        val selectedIcon = appIconOption.value?.trim() ?: ICON_SAMSUNGMUSICX
 
         // 1. Update AndroidManifest.xml
         if (targetPkg != STOCK_PACKAGE_NAME) {
@@ -194,21 +208,25 @@ val changePackageAndAppNamePatch = resourcePatch(
             }
         }
 
-        // 2. Update brand_name & brand_name_for_jpn in res/values/strings.xml
-        document("res/values/strings.xml").use { doc ->
-            val strings = doc.getElementsByTagName("string")
-            for (i in 0 until strings.length) {
-                val el = strings.item(i) as? Element ?: continue
-                val key = el.getAttribute("name")
-                if (key == "brand_name" || key == "brand_name_for_jpn") {
-                    el.textContent = targetAppName
+        // 2. Update brand_name, brand_name_for_jpn, short_app_name (One UI runtime-manifest launcher label), app_name, app_name_for_galaxy
+        val resDir = get("res")
+        resDir.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith("values") }
+            ?.forEach { valuesDir ->
+                if (!valuesDir.resolve("strings.xml").exists()) return@forEach
+                document("res/${valuesDir.name}/strings.xml").use { doc ->
+                    val strings = doc.getElementsByTagName("string")
+                    for (i in 0 until strings.length) {
+                        val el = strings.item(i) as? Element ?: continue
+                        if (el.getAttribute("name") in APP_NAME_RESOURCE_KEYS) {
+                            el.textContent = targetAppName
+                        }
+                    }
                 }
             }
-        }
 
         // 3. Update searchable, shortcuts, and theme metadata XMLs in res/
         if (targetPkg != STOCK_PACKAGE_NAME) {
-            val resDir = get("res")
             if (resDir.exists()) {
                 resDir.walkTopDown()
                     .filter { it.isFile && it.extension == "xml" && !it.parentFile.name.startsWith("values") }
@@ -228,8 +246,8 @@ val changePackageAndAppNamePatch = resourcePatch(
             }
         }
 
-        // 4. Replace adaptive + legacy launcher icons
-        if (replaceIcon) {
+        // 4. Replace adaptive + legacy launcher icons when selected
+        if (selectedIcon != ICON_STOCK) {
             val cl = object {}.javaClass.classLoader
             for ((assetName, candidates) in ICON_RESOURCE_CANDIDATES) {
                 val bytes = cl.getResourceAsStream("samsungmusicx/icons/$assetName")?.use { it.readBytes() }
