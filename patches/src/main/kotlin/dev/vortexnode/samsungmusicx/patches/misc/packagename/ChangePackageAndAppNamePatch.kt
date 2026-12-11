@@ -21,10 +21,12 @@ import java.io.File
 private const val DEFAULT_PACKAGE_NAME = "dev.vortexnode.samsungmusicx"
 private const val DEFAULT_APP_NAME = "SamsungMusicX"
 private const val STOCK_APP_NAME = "Samsung Music"
+private const val OPTION_CUSTOM = "__custom__"
 private const val ICON_SAMSUNGMUSICX = "samsungmusicx"
 private const val ICON_STOCK = "stock"
 private const val STOCK_C2D_PERMISSION = "com.samsung.android.app.music.permission.C2D_MESSAGE"
 private const val RUNTIME_MANIFEST_META = "runtime.manifest.overlay"
+private const val MAIN_ACTIVITY_NAME = "com.sec.android.app.music.common.activity.MusicMainActivity"
 private const val USER_UTIL_CLASS = "Lcom/samsung/android/app/musiclibrary/ui/util/b;"
 
 private val APP_NAME_RESOURCE_KEYS = setOf(
@@ -75,10 +77,19 @@ val changePackageAndAppNamePatch = resourcePatch(
         values = mapOf(
             "SamsungMusicX (dev.vortexnode.samsungmusicx)" to DEFAULT_PACKAGE_NAME,
             "Original (com.sec.android.app.music)" to STOCK_PACKAGE_NAME,
+            "Custom (enter below)" to OPTION_CUSTOM,
         ),
         title = "Package name",
-        description = "Choose between the isolated SamsungMusicX package name (default) or the original Samsung Music package name.",
+        description = "Choose between SamsungMusicX (default), original Samsung Music, or Custom.",
         required = true,
+    )
+
+    val customPackageNameOption = stringOption(
+        key = "customPackageName",
+        default = "",
+        title = "Custom package name",
+        description = "Used only when Package name is set to Custom (e.g. com.example.musicx).",
+        required = false,
     )
 
     val appNameOption = stringOption(
@@ -87,10 +98,19 @@ val changePackageAndAppNamePatch = resourcePatch(
         values = mapOf(
             "SamsungMusicX" to DEFAULT_APP_NAME,
             "Samsung Music (Original)" to STOCK_APP_NAME,
+            "Custom (enter below)" to OPTION_CUSTOM,
         ),
         title = "App name",
-        description = "Choose between SamsungMusicX (default) or the original Samsung Music name.",
+        description = "Choose between SamsungMusicX (default), original Samsung Music, or Custom.",
         required = true,
+    )
+
+    val customAppNameOption = stringOption(
+        key = "customAppName",
+        default = "",
+        title = "Custom app name",
+        description = "Used only when App name is set to Custom.",
+        required = false,
     )
 
     val appIconOption = stringOption(
@@ -105,11 +125,34 @@ val changePackageAndAppNamePatch = resourcePatch(
         required = true,
     )
 
+    fun resolvePackageName(): String {
+        val selected = packageNameOption.value?.trim().orEmpty()
+        if (selected == OPTION_CUSTOM) {
+            val custom = customPackageNameOption.value?.trim().orEmpty()
+            if (custom.isEmpty() || !custom.contains('.')) {
+                throw PatchException("Custom package name must be a valid package identifier (e.g. com.example.musicx).")
+            }
+            return custom
+        }
+        return selected.ifEmpty { DEFAULT_PACKAGE_NAME }
+    }
+
+    fun resolveAppName(): String {
+        val selected = appNameOption.value?.trim().orEmpty()
+        if (selected == OPTION_CUSTOM) {
+            val custom = customAppNameOption.value?.trim().orEmpty()
+            if (custom.isEmpty()) {
+                throw PatchException("Custom app name cannot be empty when App name is set to Custom.")
+            }
+            return custom
+        }
+        return selected.ifEmpty { DEFAULT_APP_NAME }
+    }
+
     dependsOn(
         bytecodePatch {
             execute {
-                val targetPkg = packageNameOption.value?.trim()
-                    ?: throw PatchException("Invalid packageName option.")
+                val targetPkg = resolvePackageName()
                 val renamePackage = targetPkg != STOCK_PACKAGE_NAME
 
                 classDefForEach { classDef ->
@@ -175,13 +218,11 @@ val changePackageAndAppNamePatch = resourcePatch(
     )
 
     execute {
-        val targetPkg = packageNameOption.value?.trim()
-            ?: throw PatchException("Invalid packageName option.")
-        val targetAppName = appNameOption.value?.trim()
-            ?: throw PatchException("Invalid appName option.")
+        val targetPkg = resolvePackageName()
+        val targetAppName = resolveAppName()
         val selectedIcon = appIconOption.value?.trim() ?: ICON_SAMSUNGMUSICX
 
-        // 1. Update AndroidManifest.xml (package, permissions, authorities, actions, and disable One UI runtime.manifest.overlay)
+        // 1. Update AndroidManifest.xml (labels, package, permissions, authorities, actions, and disable One UI runtime.manifest.overlay)
         document("AndroidManifest.xml").use { doc ->
             val manifest = doc.documentElement
 
@@ -191,6 +232,19 @@ val changePackageAndAppNamePatch = resourcePatch(
                 val el = metaNodes.item(i) as? Element ?: continue
                 if (el.getAttribute("android:name") == RUNTIME_MANIFEST_META) {
                     el.parentNode?.removeChild(el)
+                }
+            }
+
+            // Set explicit android:label on <application> and MusicMainActivity so Settings and Launcher always use targetAppName
+            val appNodes = doc.getElementsByTagName("application")
+            if (appNodes.length > 0) {
+                (appNodes.item(0) as? Element)?.setAttribute("android:label", targetAppName)
+            }
+            val activityNodes = doc.getElementsByTagName("activity")
+            for (i in 0 until activityNodes.length) {
+                val el = activityNodes.item(i) as? Element ?: continue
+                if (el.getAttribute("android:name") == MAIN_ACTIVITY_NAME) {
+                    el.setAttribute("android:label", targetAppName)
                 }
             }
 
@@ -248,24 +302,19 @@ val changePackageAndAppNamePatch = resourcePatch(
             }
         }
 
-        // 2. Update brand_name, brand_name_for_jpn, short_app_name, app_name, app_name_for_galaxy, edge_brand_name
-        val resDir = get("res")
-        resDir.listFiles()
-            ?.filter { it.isDirectory && it.name.startsWith("values") }
-            ?.forEach { valuesDir ->
-                if (!valuesDir.resolve("strings.xml").exists()) return@forEach
-                document("res/${valuesDir.name}/strings.xml").use { doc ->
-                    val strings = doc.getElementsByTagName("string")
-                    for (i in 0 until strings.length) {
-                        val el = strings.item(i) as? Element ?: continue
-                        if (el.getAttribute("name") in APP_NAME_RESOURCE_KEYS) {
-                            el.textContent = targetAppName
-                        }
-                    }
+        // 2. Directly decode & update res/values/strings.xml so resources.arsc is guaranteed to be recompiled
+        document("res/values/strings.xml").use { doc ->
+            val strings = doc.getElementsByTagName("string")
+            for (i in 0 until strings.length) {
+                val el = strings.item(i) as? Element ?: continue
+                if (el.getAttribute("name") in APP_NAME_RESOURCE_KEYS) {
+                    el.textContent = targetAppName
                 }
             }
+        }
 
         // 3. Update searchable, shortcuts, and theme metadata XMLs in res/
+        val resDir = get("res")
         if (targetPkg != STOCK_PACKAGE_NAME && resDir.exists()) {
             resDir.walkTopDown()
                 .filter { it.isFile && it.extension == "xml" && !it.parentFile.name.startsWith("values") }
