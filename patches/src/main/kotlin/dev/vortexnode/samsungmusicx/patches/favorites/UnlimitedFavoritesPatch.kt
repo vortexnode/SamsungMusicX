@@ -6,7 +6,6 @@ import app.morphe.patcher.patch.AppTarget
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
-import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import dev.vortexnode.samsungmusicx.patches.shared.STOCK_PACKAGE_NAME
@@ -34,7 +33,7 @@ val unlimitedFavoritesPatch = bytecodePatch(
             ?: throw PatchException("Could not find invokeSuspend in FavoriteTrackManager\$addInternal\$2")
 
         val match = method.instructions.withIndex().firstOrNull { (_, insn) ->
-            insn.opcode == Opcode.RSUB_INT_LIT16 &&
+            insn.opcode.name.startsWith("rsub-int") &&
                 (insn as? NarrowLiteralInstruction)?.narrowLiteral == ORIGINAL_MAX_LIMIT
         } ?: throw PatchException("Could not find favorite tracks 10000 limit instruction")
 
