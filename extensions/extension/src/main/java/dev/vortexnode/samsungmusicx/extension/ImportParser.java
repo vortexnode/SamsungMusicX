@@ -114,7 +114,7 @@ public final class ImportParser {
                 }
                 if (pendingTitle.isEmpty()) {
                     String fromFile = titleFromPath(line);
-                    int sep = fromFile.indexOf(" - ");
+                    int sep = findArtistTitleSeparator(fromFile);
                     if (sep > 0) {
                         out.add(new ParsedEntry(fromFile.substring(sep + 3), fromFile.substring(0, sep), "", line));
                     } else {
@@ -393,19 +393,25 @@ public final class ImportParser {
         }
         if (line.contains("/") || line.contains("\\")) {
             String fromFile = titleFromPath(line);
-            int sep = fromFile.indexOf(" - ");
+            int sep = findArtistTitleSeparator(fromFile);
             if (sep > 0) {
                 return new ParsedEntry(fromFile.substring(sep + 3), fromFile.substring(0, sep), "", line);
             }
             return new ParsedEntry(fromFile, "", "", line);
         }
-        int sep = line.indexOf(" - ");
-        if (sep < 0) sep = line.indexOf(" \u2014 ");
-        if (sep < 0) sep = line.indexOf(" \u2013 ");
+        int sep = findArtistTitleSeparator(line);
         if (sep > 0) {
             return new ParsedEntry(line.substring(sep + 3), line.substring(0, sep), "", "");
         }
         return new ParsedEntry(line, "", "", "");
+    }
+
+    private static int findArtistTitleSeparator(String s) {
+        int sep = s.indexOf(" - ");
+        if (sep < 0) sep = s.indexOf("_-_");
+        if (sep < 0) sep = s.indexOf(" \u2014 ");
+        if (sep < 0) sep = s.indexOf(" \u2013 ");
+        return sep;
     }
 
     private static boolean looksLikeCsv(String trimmed) {

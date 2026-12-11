@@ -24,8 +24,10 @@ public final class TrackMatcher {
         public final String album;
         public final String data;
         public final String normTitle;
+        public final String normTitleNoBrackets;
         public final String normArtist;
         public final String normAlbum;
+        public final String normFileName;
 
         public LocalTrack(long id, long albumId, String title, String artist, String album, String data) {
             this.id = id;
@@ -34,9 +36,12 @@ public final class TrackMatcher {
             this.artist = artist == null ? "" : artist;
             this.album = album == null ? "" : album;
             this.data = data == null ? "" : data;
-            this.normTitle = normalize(this.title);
-            this.normArtist = normalize(this.artist);
-            this.normAlbum = normalize(this.album);
+            this.normTitle = normalize(this.title, false);
+            this.normTitleNoBrackets = normalize(this.title, true);
+            this.normArtist = normalize(this.artist, false);
+            this.normAlbum = normalize(this.album, false);
+            String fn = stripExtension(fileNameOnly(this.data));
+            this.normFileName = normalize(fn, false);
         }
     }
 
@@ -53,8 +58,8 @@ public final class TrackMatcher {
             this.name = name == null ? "" : name;
             this.artist = artist == null ? "" : artist;
             this.trackCount = trackCount;
-            this.normName = normalize(this.name);
-            this.normArtist = normalize(this.artist);
+            this.normName = normalize(this.name, false);
+            this.normArtist = normalize(this.artist, false);
         }
     }
 
@@ -64,7 +69,16 @@ public final class TrackMatcher {
         public final List<String> unmatchedLabels = new ArrayList<>();
     }
 
-    private static final Pattern BRACKETS_PATTERN = Pattern.compile("\\s*[\\(\\[](feat\\.?|ft\\.?|with|official|audio|video|lyrics|remastered)[^\\)\\]]*[\\)\\]]", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LEADING_TRACK_NUM_PATTERN = Pattern.compile("^\\s*\\d{1,3}\\s*[\\.\\)\\-_]+\\s*");
+    private static final Pattern SITE_BRACKETS_PATTERN = Pattern.compile(
+            "\\s*[\\(\\[][^\\)\\]]*\\.(ru|com|net|org|info|fm|cc|me|su|kz|ua|uz|by|top|xyz|club|music|mp3)[^\\)\\]]*[\\)\\]]",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern MEDIA_BRACKETS_PATTERN = Pattern.compile(
+            "\\s*[\\(\\[](feat\\.?|ft\\.?|with|official|audio|video|lyrics?|remaster(ed)?|ost|soundtrack|live|original|clean|explicit|hq|hd|320kbps|128kbps|flac|mp3|cover|prod\\.?|remix|edit|version)[^\\)\\]]*[\\)\\]]",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern ALL_BRACKETS_PATTERN = Pattern.compile("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]");
     private static final Pattern NON_ALNUM_PATTERN = Pattern.compile("[^\\p{L}\\p{N}\\s]+");
     private static final Pattern SPACES_PATTERN = Pattern.compile("\\s+");
     private static final Pattern DIACRITICS_PATTERN = Pattern.compile("\\p{M}+");
@@ -78,7 +92,9 @@ public final class TrackMatcher {
 
         Map<String, LocalTrack> byPath = new HashMap<>();
         Map<String, LocalTrack> byFileName = new HashMap<>();
+        Map<String, LocalTrack> byNormFileName = new HashMap<>();
         Map<String, List<LocalTrack>> byNormTitle = new HashMap<>();
+        Map<String, List<LocalTrack>> byNormTitleNoBrackets = new HashMap<>();
 
         for (LocalTrack t : library) {
             if (!t.data.isEmpty()) {
@@ -86,14 +102,28 @@ public final class TrackMatcher {
                 String fn = fileNameOnly(t.data).toLowerCase(Locale.ROOT);
                 byFileName.putIfAbsent(fn, t);
             }
+            if (!t.normFileName.isEmpty()) {
+                byNormFileName.putIfAbsent(t.normFileName, t);
+            }
             if (!t.normTitle.isEmpty()) {
                 byNormTitle.computeIfAbsent(t.normTitle, k -> new ArrayList<>()).add(t);
+            }
+            if (!t.normTitleNoBrackets.isEmpty()) {
+                byNormTitleNoBrackets.computeIfAbsent(t.normTitleNoBrackets, k -> new ArrayList<>()).add(t);
             }
         }
 
         Set<Long> seenIds = new LinkedHashSet<>();
         for (ImportParser.ParsedEntry entry : entries) {
-            LocalTrack matched = findBestTrack(entry, library, byPath, byFileName, byNormTitle);
+            LocalTrack matched = findBestTrack(
+                    entry,
+                    library,
+                    byPath,
+                    byFileName,
+                    byNormFileName,
+                    byNormTitle,
+                    byNormTitleNoBrackets
+            );
             if (matched != null) {
                 if (seenIds.add(matched.id)) {
                     result.matchedTrackIds.add(matched.id);
@@ -123,8 +153,8 @@ public final class TrackMatcher {
 
         for (ImportParser.ParsedEntry entry : entries) {
             String targetAlbum = !entry.album.isEmpty() ? entry.album : entry.title;
-            String normTarget = normalize(targetAlbum);
-            String normArtist = normalize(entry.artist);
+            String normTarget = normalize(targetAlbum, false);
+            String normArtist = normalize(entry.artist, false);
             LocalAlbum found = null;
 
             List<LocalAlbum> candidates = byNormAlbum.get(normTarget);
@@ -157,18 +187,34 @@ public final class TrackMatcher {
             List<LocalTrack> tracks = loadLocalTracks(context);
             Map<String, LocalTrack> byPath = new HashMap<>();
             Map<String, LocalTrack> byFileName = new HashMap<>();
+            Map<String, LocalTrack> byNormFileName = new HashMap<>();
             Map<String, List<LocalTrack>> byNormTitle = new HashMap<>();
+            Map<String, List<LocalTrack>> byNormTitleNoBrackets = new HashMap<>();
             for (LocalTrack t : tracks) {
                 if (!t.data.isEmpty()) {
                     byPath.put(t.data.toLowerCase(Locale.ROOT), t);
                     byFileName.putIfAbsent(fileNameOnly(t.data).toLowerCase(Locale.ROOT), t);
                 }
+                if (!t.normFileName.isEmpty()) {
+                    byNormFileName.putIfAbsent(t.normFileName, t);
+                }
                 if (!t.normTitle.isEmpty()) {
                     byNormTitle.computeIfAbsent(t.normTitle, k -> new ArrayList<>()).add(t);
                 }
+                if (!t.normTitleNoBrackets.isEmpty()) {
+                    byNormTitleNoBrackets.computeIfAbsent(t.normTitleNoBrackets, k -> new ArrayList<>()).add(t);
+                }
             }
             for (ImportParser.ParsedEntry entry : remaining) {
-                LocalTrack track = findBestTrack(entry, tracks, byPath, byFileName, byNormTitle);
+                LocalTrack track = findBestTrack(
+                        entry,
+                        tracks,
+                        byPath,
+                        byFileName,
+                        byNormFileName,
+                        byNormTitle,
+                        byNormTitleNoBrackets
+                );
                 if (track != null) {
                     LocalAlbum alb = albumById.get(track.albumId);
                     if (alb != null && seenAlbumIds.add(alb.id)) {
@@ -188,49 +234,87 @@ public final class TrackMatcher {
             List<LocalTrack> library,
             Map<String, LocalTrack> byPath,
             Map<String, LocalTrack> byFileName,
-            Map<String, List<LocalTrack>> byNormTitle
+            Map<String, LocalTrack> byNormFileName,
+            Map<String, List<LocalTrack>> byNormTitle,
+            Map<String, List<LocalTrack>> byNormTitleNoBrackets
     ) {
         if (!entry.path.isEmpty()) {
             LocalTrack exactPath = byPath.get(entry.path.toLowerCase(Locale.ROOT));
             if (exactPath != null) return exactPath;
-            LocalTrack fnMatch = byFileName.get(fileNameOnly(entry.path).toLowerCase(Locale.ROOT));
+            String entryFn = fileNameOnly(entry.path).toLowerCase(Locale.ROOT);
+            LocalTrack fnMatch = byFileName.get(entryFn);
             if (fnMatch != null) return fnMatch;
-        }
-
-        String normTitle = normalize(entry.title);
-        String normArtist = normalize(entry.artist);
-        String normAlbum = normalize(entry.album);
-        if (normTitle.isEmpty()) return null;
-
-        List<LocalTrack> candidates = byNormTitle.get(normTitle);
-        if (candidates != null && !candidates.isEmpty()) {
-            if (!normArtist.isEmpty()) {
-                for (LocalTrack t : candidates) {
-                    if (artistMatches(t.normArtist, normArtist)) {
-                        return t;
-                    }
-                }
-            }
-            if (!normAlbum.isEmpty()) {
-                for (LocalTrack t : candidates) {
-                    if (t.normAlbum.equals(normAlbum)) {
-                        return t;
-                    }
-                }
-            }
-            if (normArtist.isEmpty() || candidates.size() == 1) {
-                return candidates.get(0);
+            String normEntryFn = normalize(stripExtension(entryFn), false);
+            if (!normEntryFn.isEmpty()) {
+                LocalTrack normFnMatch = byNormFileName.get(normEntryFn);
+                if (normFnMatch != null) return normFnMatch;
             }
         }
 
-        if (!normArtist.isEmpty()) {
+        String normDisplay = normalize(entry.displayLabel(), false);
+        if (!normDisplay.isEmpty()) {
+            LocalTrack fnFromLabel = byNormFileName.get(normDisplay);
+            if (fnFromLabel != null) return fnFromLabel;
+        }
+
+        String normTitle = normalize(entry.title, false);
+        String normTitleNoBrackets = normalize(entry.title, true);
+        String normArtist = normalize(entry.artist, false);
+        String normAlbum = normalize(entry.album, false);
+        if (normTitle.isEmpty() && normTitleNoBrackets.isEmpty()) return null;
+
+        LocalTrack exact = pickFromCandidates(byNormTitle.get(normTitle), normArtist, normAlbum);
+        if (exact != null) return exact;
+
+        if (!normTitleNoBrackets.isEmpty()) {
+            LocalTrack noBr = pickFromCandidates(byNormTitleNoBrackets.get(normTitleNoBrackets), normArtist, normAlbum);
+            if (noBr != null) return noBr;
+        }
+
+        String targetTitle = !normTitleNoBrackets.isEmpty() ? normTitleNoBrackets : normTitle;
+        if (!normArtist.isEmpty() && !targetTitle.isEmpty()) {
             for (LocalTrack t : library) {
-                if (!t.normTitle.isEmpty()
-                        && (t.normTitle.contains(normTitle) || normTitle.contains(t.normTitle))
+                String libTitle = !t.normTitleNoBrackets.isEmpty() ? t.normTitleNoBrackets : t.normTitle;
+                if (!libTitle.isEmpty()
+                        && (libTitle.contains(targetTitle) || targetTitle.contains(libTitle))
                         && artistMatches(t.normArtist, normArtist)) {
                     return t;
                 }
             }
+        }
+
+        if (normArtist.isEmpty() && !targetTitle.isEmpty()) {
+            for (LocalTrack t : library) {
+                String libTitle = !t.normTitleNoBrackets.isEmpty() ? t.normTitleNoBrackets : t.normTitle;
+                if (!libTitle.isEmpty() && !t.normArtist.isEmpty()
+                        && targetTitle.contains(libTitle)
+                        && targetTitle.contains(t.normArtist)) {
+                    return t;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static LocalTrack pickFromCandidates(List<LocalTrack> candidates, String normArtist, String normAlbum) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        if (!normArtist.isEmpty()) {
+            for (LocalTrack t : candidates) {
+                if (artistMatches(t.normArtist, normArtist)) {
+                    return t;
+                }
+            }
+        }
+        if (!normAlbum.isEmpty()) {
+            for (LocalTrack t : candidates) {
+                if (t.normAlbum.equals(normAlbum)) {
+                    return t;
+                }
+            }
+        }
+        if (normArtist.isEmpty() || candidates.size() == 1) {
+            return candidates.get(0);
         }
         return null;
     }
@@ -294,9 +378,15 @@ public final class TrackMatcher {
         return list;
     }
 
-    private static String normalize(String input) {
+    private static String normalize(String input, boolean stripAllBrackets) {
         if (input == null || input.isEmpty()) return "";
-        String s = BRACKETS_PATTERN.matcher(input).replaceAll(" ");
+        String s = input.replace('_', ' ');
+        s = LEADING_TRACK_NUM_PATTERN.matcher(s).replaceFirst("");
+        s = SITE_BRACKETS_PATTERN.matcher(s).replaceAll(" ");
+        s = MEDIA_BRACKETS_PATTERN.matcher(s).replaceAll(" ");
+        if (stripAllBrackets) {
+            s = ALL_BRACKETS_PATTERN.matcher(s).replaceAll(" ");
+        }
         s = Normalizer.normalize(s, Normalizer.Form.NFD);
         s = DIACRITICS_PATTERN.matcher(s).replaceAll("");
         s = s.toLowerCase(Locale.ROOT);
@@ -309,5 +399,11 @@ public final class TrackMatcher {
         String p = path.replace('\\', '/');
         int slash = p.lastIndexOf('/');
         return slash >= 0 ? p.substring(slash + 1) : p;
+    }
+
+    private static String stripExtension(String name) {
+        if (name == null || name.isEmpty()) return "";
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
     }
 }
