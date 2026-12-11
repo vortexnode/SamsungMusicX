@@ -56,19 +56,23 @@ val ytMusicHomePatch = bytecodePatch(
     extendWith("extensions/extension.mpe")
 
     execute {
-        // 1. Inject TAB_ID_YTM (0x10101) into tab list parser util/l.o(String)ArrayList
+        // 1. Inject TAB_ID_YTM (65793 / 0x10101) into TabUtil.g(SharedPreferences)String
         val tabUtilClass = mutableClassDefBy("Lcom/samsung/android/app/music/util/l;")
-        val parseTabsMethod = tabUtilClass.methods.firstOrNull { method ->
-            method.name == "o" &&
+        val getTabListMethod = tabUtilClass.methods.firstOrNull { method ->
+            method.name == "g" &&
                 method.parameterTypes.size == 1 &&
-                method.parameterTypes[0].toString() == "Ljava/lang/String;"
-        } ?: throw PatchException("Could not find TabUtil.o(String)ArrayList")
+                method.parameterTypes[0].toString() == "Landroid/content/SharedPreferences;" &&
+                method.returnType == "Ljava/lang/String;"
+        } ?: throw PatchException("Could not find TabUtil.g(SharedPreferences)String")
 
-        val retIdx = parseTabsMethod.instructions.indexOfLast { it.opcode == Opcode.RETURN_OBJECT }
-        if (retIdx < 0) throw PatchException("Could not find return-object in TabUtil.o")
-        parseTabsMethod.addInstructions(
+        val retIdx = getTabListMethod.instructions.indexOfLast { it.opcode == Opcode.RETURN_OBJECT }
+        if (retIdx < 0) throw PatchException("Could not find return-object in TabUtil.g")
+        getTabListMethod.addInstructions(
             retIdx,
-            "invoke-static { p0 }, $YTM_BRIDGE->injectTabId(Ljava/util/ArrayList;)V",
+            """
+            invoke-static { p0 }, $YTM_BRIDGE->injectTabListString(Ljava/lang/String;)Ljava/lang/String;
+            move-result-object p0
+            """.trimIndent(),
         )
 
         // 2. Return "YT Music" tab title in main/B.g(I)CharSequence

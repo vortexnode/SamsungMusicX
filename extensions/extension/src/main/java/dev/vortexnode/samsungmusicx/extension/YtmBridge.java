@@ -29,6 +29,27 @@ public final class YtmBridge {
         }
     }
 
+    public static String injectTabListString(String tabList) {
+        if (tabList == null || tabList.trim().isEmpty()) {
+            return TAB_ID_YTM_STR;
+        }
+        String[] parts = tabList.split("\\|");
+        ArrayList<String> list = new ArrayList<>(parts.length + 1);
+        for (String p : parts) {
+            String t = p.trim();
+            if (!t.isEmpty()) {
+                list.add(t);
+            }
+        }
+        injectTabId(list);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append('|');
+            sb.append(list.get(i));
+        }
+        return sb.toString();
+    }
+
     public static View maybeCreateView(Bundle args, LayoutInflater inflater, ViewGroup container) {
         if (args == null || !args.getBoolean(ARG_YTM_TAB, false) || inflater == null) {
             return null;
