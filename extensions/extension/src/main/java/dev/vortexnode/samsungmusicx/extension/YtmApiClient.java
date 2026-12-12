@@ -24,6 +24,8 @@ public final class YtmApiClient {
     private static final String API_BASE = "https://music.youtube.com/youtubei/v1/";
     private static final String BROWSE_URL = API_BASE + "browse?prettyPrint=false";
     private static final String EDIT_PLAYLIST_URL = API_BASE + "browse/edit_playlist?prettyPrint=false";
+    private static final String NOTIF_MENU_URL = API_BASE + "notification/get_notification_menu?prettyPrint=false";
+    private static final String NOTIF_UNSEEN_URL = API_BASE + "notification/get_unseen_count?prettyPrint=false";
     private static final String ORIGIN = "https://music.youtube.com";
     private static final String CLIENT_NAME = "WEB_REMIX";
     private static final String CLIENT_VERSION = "1.20241204.01.00";
@@ -75,6 +77,25 @@ public final class YtmApiClient {
     public static final class YtmHomeFeed {
         public final List<YtmChip> chips = new ArrayList<>();
         public final List<YtmSection> sections = new ArrayList<>();
+    }
+
+    public static final class YtmNotification {
+        public final String title;
+        public final String timeText;
+        public final String thumbUrl;
+        public final String browseId;
+        public final String videoId;
+        public final boolean read;
+
+        public YtmNotification(String title, String timeText, String thumbUrl,
+                               String browseId, String videoId, boolean read) {
+            this.title = title == null ? "" : title;
+            this.timeText = timeText == null ? "" : timeText;
+            this.thumbUrl = thumbUrl == null ? "" : thumbUrl;
+            this.browseId = browseId == null ? "" : browseId;
+            this.videoId = videoId == null ? "" : videoId;
+            this.read = read;
+        }
     }
 
     public static final class YtmPlaylistResult {
@@ -675,5 +696,96 @@ public final class YtmApiClient {
             bos.write(buf, 0, n);
         }
         return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    public static int fetchUnseenNotificationCount(Context context) {
+        if (context == null || !YtmAuthStore.isLoggedIn(context)) return 0;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            JSONObject root = postInnerTube(context, NOTIF_UNSEEN_URL, body);
+            if (root == null) return 0;
+            if (root.has("unseenCount")) {
+                return root.optInt("unseenCount", 0);
+            }
+            JSONArray actions = root.optJSONArray("actions");
+            if (actions != null) {
+                for (int i = 0; i < actions.length(); i++) {
+                    JSONObject act = actions.optJSONObject(i);
+                    if (act == null) continue;
+                    JSONObject upd = act.optJSONObject("updateNotificationsUnseenCountAction");
+                    if (upd != null) {
+                        return upd.optInt("unseenCount", 0);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    public static List<YtmNotification> fetchNotifications(Context context) throws IOException {
+        List<YtmNotification> out = new ArrayList<>();
+        if (context == null || !YtmAuthStore.isLoggedIn(context)) return out;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
+            JSONObject root = postInnerTube(context, NOTIF_MENU_URL, body);
+            if (root != null) {
+                collectNotificationsRecursive(root, out);
+            }
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+        return out;
+    }
+
+    private static void collectNotificationsRecursive(Object node, List<YtmNotification> out) {
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONObject nr = o.optJSONObject("notificationRenderer");
+            if (nr != null) {
+                String msg = extractText(nr.optJSONObject("shortMessage"));
+                String time = extractText(nr.optJSONObject("sentTimeText"));
+                String thumb = extractLastDirectThumb(nr.optJSONObject("videoThumbnail"));
+                if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("thumbnail"));
+                JSONObject nav = nr.optJSONObject("navigationEndpoint");
+                String browseId = "";
+                String videoId = "";
+                if (nav != null) {
+                    JSONObject be = nav.optJSONObject("browseEndpoint");
+                    if (be != null) browseId = be.optString("browseId", "");
+                    JSONObject we = nav.optJSONObject("watchEndpoint");
+                    if (we != null) videoId = we.optString("videoId", "");
+                }
+                boolean read = nr.optBoolean("read", true);
+                if (!msg.isEmpty()) {
+                    out.add(new YtmNotification(msg, time, thumb, browseId, videoId, read));
+                }
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    String k = names.optString(i);
+                    collectNotificationsRecursive(o.opt(k), out);
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                collectNotificationsRecursive(arr.opt(i), out);
+            }
+        }
+    }
+
+    private static String extractLastDirectThumb(JSONObject thumbObj) {
+        if (thumbObj == null) return "";
+        JSONArray arr = thumbObj.optJSONArray("thumbnails");
+        if (arr == null || arr.length() == 0) return "";
+        JSONObject last = arr.optJSONObject(arr.length() - 1);
+        return last == null ? "" : last.optString("url", "");
     }
 }

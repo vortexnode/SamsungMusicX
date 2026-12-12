@@ -56,6 +56,7 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
     private static final ExecutorService IMG_EXEC = Executors.newFixedThreadPool(4);
     private static final LruCache<String, Bitmap> THUMB_CACHE = new LruCache<>(150);
     private static final LruCache<String, YtmApiClient.YtmPlaylistResult> PLAYLIST_CACHE = new LruCache<>(16);
+    private static final LruCache<String, int[]> SCROLL_CACHE = new LruCache<>(16);
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -261,6 +262,12 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
 
     @Override
     protected void onPause() {
+        if (listView != null && currentBrowseId != null && !currentBrowseId.isEmpty()) {
+            int pos = listView.getFirstVisiblePosition();
+            View first = listView.getChildAt(0);
+            int top = first != null ? first.getTop() : 0;
+            SCROLL_CACHE.put(currentBrowseId, new int[]{pos, top});
+        }
         YtmBridge.setPlaybackListener(null);
         super.onPause();
     }
@@ -599,6 +606,12 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
             }
         }
         adapter.setItems(res.tracks);
+        if (currentBrowseId != null && !currentBrowseId.isEmpty()) {
+            int[] sc = SCROLL_CACHE.get(currentBrowseId);
+            if (sc != null && sc.length == 2 && sc[0] > 0) {
+                listView.post(() -> listView.setSelectionFromTop(sc[0], sc[1]));
+            }
+        }
         YtmTrackStore.recordPlaylistTracks(this, currentBrowseId, res.tracks);
         if ("LM".equals(currentBrowseId) || "VLLM".equals(currentBrowseId)
                 || "FEmusic_liked_videos".equals(currentBrowseId)) {

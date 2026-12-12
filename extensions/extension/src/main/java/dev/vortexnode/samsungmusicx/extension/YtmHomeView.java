@@ -23,6 +23,12 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import java.io.InputStream;
@@ -131,6 +137,32 @@ public final class YtmHomeView {
         statusView.setTextSize(12f);
         titleRow.addView(statusView);
 
+        FrameLayout bellBtn = new FrameLayout(context);
+        LinearLayout.LayoutParams bellLp = new LinearLayout.LayoutParams(dp(context, 36), dp(context, 36));
+        bellLp.leftMargin = dp(context, 8);
+        ImageView bellIcon = new ImageView(context);
+        bellIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        bellIcon.setImageBitmap(createBellBitmap(dp(context, 22), pal.primaryText));
+        FrameLayout.LayoutParams biLp = new FrameLayout.LayoutParams(dp(context, 22), dp(context, 22), Gravity.CENTER);
+        bellBtn.addView(bellIcon, biLp);
+
+        TextView bellBadge = new TextView(context);
+        bellBadge.setTextColor(Color.WHITE);
+        bellBadge.setTextSize(9f);
+        bellBadge.setTypeface(null, Typeface.BOLD);
+        bellBadge.setGravity(Gravity.CENTER);
+        bellBadge.setPadding(dp(context, 4), 0, dp(context, 4), 0);
+        bellBadge.setBackground(roundedBg(Color.parseColor("#FF0033"), dp(context, 8)));
+        bellBadge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams bbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(context, 15),
+                Gravity.TOP | Gravity.END
+        );
+        bellBtn.addView(bellBadge, bbLp);
+        bellBtn.setOnClickListener(v -> showNotificationsDialog(context, pal, bellBadge));
+        titleRow.addView(bellBtn, bellLp);
+
         headerCard.addView(titleRow);
 
         LinearLayout actionsRow = new LinearLayout(context);
@@ -221,6 +253,15 @@ public final class YtmHomeView {
                         home = YtmApiClient.fetchHome(context, chipParams);
                         if (YtmAuthStore.isLoggedIn(context) && chipParams == null) {
                             playlists = YtmApiClient.fetchMyPlaylists(context);
+                            int unseen = YtmApiClient.fetchUnseenNotificationCount(context);
+                            MAIN.post(() -> {
+                                if (unseen > 0) {
+                                    bellBadge.setText(unseen > 9 ? "9+" : String.valueOf(unseen));
+                                    bellBadge.setVisibility(View.VISIBLE);
+                                } else {
+                                    bellBadge.setVisibility(View.GONE);
+                                }
+                            });
                         }
                     } catch (Exception e) {
                         error = e.getMessage();
@@ -526,5 +567,158 @@ public final class YtmHomeView {
 
     private static int dp(Context context, int v) {
         return (int) (v * context.getResources().getDisplayMetrics().density);
+    }
+
+    private static Bitmap createBellBitmap(int sizePx, int color) {
+        int s = Math.max(24, sizePx);
+        Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(color);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(s * 0.085f);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+
+        float cx = s * 0.5f;
+        Path bell = new Path();
+        bell.moveTo(s * 0.22f, s * 0.68f);
+        bell.lineTo(s * 0.26f, s * 0.44f);
+        bell.cubicTo(s * 0.26f, s * 0.24f, s * 0.36f, s * 0.16f, cx, s * 0.16f);
+        bell.cubicTo(s * 0.64f, s * 0.16f, s * 0.74f, s * 0.24f, s * 0.74f, s * 0.44f);
+        bell.lineTo(s * 0.78f, s * 0.68f);
+        bell.lineTo(s * 0.84f, s * 0.74f);
+        bell.lineTo(s * 0.16f, s * 0.74f);
+        bell.close();
+        c.drawPath(bell, p);
+
+        // Top knob
+        c.drawLine(cx, s * 0.10f, cx, s * 0.16f, p);
+        // Bottom clapper arc
+        RectF clapper = new RectF(s * 0.40f, s * 0.68f, s * 0.60f, s * 0.86f);
+        c.drawArc(clapper, 10f, 160f, false, p);
+        return bmp;
+    }
+
+    private static void showNotificationsDialog(Context context, Palette pal, TextView bellBadge) {
+        boolean ru = isRu();
+        if (!YtmAuthStore.isLoggedIn(context)) {
+            Toast.makeText(
+                    context,
+                    ru ? "Войдите в аккаунт Google, чтобы видеть уведомления" : "Sign in to view notifications",
+                    Toast.LENGTH_SHORT
+            ).show();
+            return;
+        }
+        bellBadge.setVisibility(View.GONE);
+        Toast.makeText(context, ru ? "Загрузка уведомлений..." : "Loading notifications...", Toast.LENGTH_SHORT).show();
+        NET_EXEC.execute(() -> {
+            List<YtmApiClient.YtmNotification> list = null;
+            String err = null;
+            try {
+                list = YtmApiClient.fetchNotifications(context);
+            } catch (Exception e) {
+                err = e.getMessage();
+            }
+            final List<YtmApiClient.YtmNotification> fList = list;
+            final String fErr = err;
+            MAIN.post(() -> {
+                if (fErr != null) {
+                    Toast.makeText(context, (ru ? "Ошибка: " : "Error: ") + fErr, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (fList == null || fList.isEmpty()) {
+                    Toast.makeText(context, ru ? "Уведомлений пока нет" : "No notifications yet", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                BaseAdapter adapter = new BaseAdapter() {
+                    @Override
+                    public int getCount() {
+                        return fList.size();
+                    }
+
+                    @Override
+                    public Object getItem(int position) {
+                        return fList.get(position);
+                    }
+
+                    @Override
+                    public long getItemId(int position) {
+                        return position;
+                    }
+
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        LinearLayout row;
+                        ImageView thumb;
+                        TextView titleTv;
+                        TextView timeTv;
+                        if (convertView instanceof LinearLayout) {
+                            row = (LinearLayout) convertView;
+                            thumb = (ImageView) row.getChildAt(0);
+                            LinearLayout col = (LinearLayout) row.getChildAt(1);
+                            titleTv = (TextView) col.getChildAt(0);
+                            timeTv = (TextView) col.getChildAt(1);
+                        } else {
+                            row = new LinearLayout(context);
+                            row.setOrientation(LinearLayout.HORIZONTAL);
+                            row.setGravity(Gravity.CENTER_VERTICAL);
+                            row.setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10));
+
+                            thumb = new ImageView(context);
+                            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                            thumb.setBackground(roundedBg(pal.pillBg, dp(context, 8)));
+                            thumb.setClipToOutline(true);
+                            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(context, 48), dp(context, 48));
+                            tLp.rightMargin = dp(context, 12);
+                            row.addView(thumb, tLp);
+
+                            LinearLayout col = new LinearLayout(context);
+                            col.setOrientation(LinearLayout.VERTICAL);
+
+                            titleTv = new TextView(context);
+                            titleTv.setTextColor(pal.primaryText);
+                            titleTv.setTextSize(14f);
+                            titleTv.setMaxLines(2);
+                            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+                            col.addView(titleTv);
+
+                            timeTv = new TextView(context);
+                            timeTv.setTextColor(pal.secondaryText);
+                            timeTv.setTextSize(12f);
+                            timeTv.setSingleLine(true);
+                            col.addView(timeTv);
+
+                            row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        }
+
+                        YtmApiClient.YtmNotification n = fList.get(position);
+                        titleTv.setText(n.title);
+                        titleTv.setTypeface(null, n.read ? Typeface.NORMAL : Typeface.BOLD);
+                        timeTv.setText(n.timeText);
+                        loadThumb(thumb, n.thumbUrl);
+                        return row;
+                    }
+                };
+                new AlertDialog.Builder(context, pal.dialogTheme)
+                        .setTitle(ru ? "Уведомления" : "Notifications")
+                        .setAdapter(adapter, (d, which) -> {
+                            YtmApiClient.YtmNotification n = fList.get(which);
+                            if (!n.browseId.isEmpty()) {
+                                Intent i = new Intent(context, YtmPlaylistActivity.class);
+                                i.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, n.browseId);
+                                i.putExtra(YtmPlaylistActivity.EXTRA_TITLE, n.title);
+                                i.putExtra(YtmPlaylistActivity.EXTRA_THUMB_URL, n.thumbUrl);
+                                context.startActivity(i);
+                            } else if (!n.videoId.isEmpty()) {
+                                YtmApiClient.YtmItem track = new YtmApiClient.YtmItem(
+                                        n.title, "YouTube Music", "", "", n.videoId, n.thumbUrl);
+                                Toast.makeText(context, ru ? "Запускаю трек..." : "Starting track...", Toast.LENGTH_SHORT).show();
+                                NET_EXEC.execute(() -> YtmTrackStore.playSingleTrack(context, track));
+                            }
+                        })
+                        .show();
+            });
+        });
     }
 }

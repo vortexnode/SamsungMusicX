@@ -293,17 +293,19 @@ public final class YtmBridge {
         final String bId = returnBrowseId;
         final String title = returnTitle;
         final String thumb = returnThumb;
-        try {
-            if (activity.isFinishing() || activity.isDestroyed()) return;
-            Intent intent = new Intent(activity, YtmPlaylistActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            intent.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, bId);
-            intent.putExtra(YtmPlaylistActivity.EXTRA_TITLE, title);
-            intent.putExtra(YtmPlaylistActivity.EXTRA_THUMB_URL, thumb);
-            activity.startActivity(intent);
-            activity.overridePendingTransition(0, 0);
-        } catch (Throwable ignored) {
-        }
+        MAIN_HANDLER.postDelayed(() -> {
+            try {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                Intent intent = new Intent(activity, YtmPlaylistActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                intent.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, bId);
+                intent.putExtra(YtmPlaylistActivity.EXTRA_TITLE, title);
+                intent.putExtra(YtmPlaylistActivity.EXTRA_THUMB_URL, thumb);
+                activity.startActivity(intent);
+                activity.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+            } catch (Throwable ignored) {
+            }
+        }, 140L);
     }
 
     public static boolean resolveIsFavorite(boolean localFav, long trackId) {
@@ -587,7 +589,7 @@ public final class YtmBridge {
                     context.getPackageName(),
                     "com.sec.android.app.music.common.activity.MusicMainActivity"
             );
-            intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            intent.setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             intent.putExtra("launchMusicPlayer", true);
             intent.putExtra("player_extra_vi_enabled", false);
             intent.putExtra("player_extra_launch_from", 101);
