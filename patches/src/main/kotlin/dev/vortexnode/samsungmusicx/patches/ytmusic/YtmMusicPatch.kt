@@ -43,7 +43,7 @@ private val ytMusicResourcePatch = resourcePatch(
                         setAttributeNS(
                             ANDROID_NS,
                             "android:theme",
-                            "@android:style/Theme.DeviceDefault.DayNight.NoActionBar",
+                            "@style/Theme.AppCompat.DayNight.NoActionBar",
                         )
                         setAttributeNS(
                             ANDROID_NS,
