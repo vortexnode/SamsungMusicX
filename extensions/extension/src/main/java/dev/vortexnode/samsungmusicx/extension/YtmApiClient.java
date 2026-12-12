@@ -124,6 +124,64 @@ public final class YtmApiClient {
     private YtmApiClient() {
     }
 
+    public static List<YtmItem> search(Context context, String query) throws IOException {
+        List<YtmItem> out = new ArrayList<>();
+        if (context == null || query == null || query.trim().isEmpty()) return out;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            body.put("query", query.trim());
+            JSONObject root = postInnerTube(context, API_BASE + "search?prettyPrint=false", body);
+            if (root != null) {
+                Set<String> seen = new HashSet<>();
+                collectSearchItemsRecursive(root, out, seen, 40);
+            }
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+        return out;
+    }
+
+    private static void collectSearchItemsRecursive(Object node, List<YtmItem> out, Set<String> seen, int limit) {
+        if (out.size() >= limit) return;
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONObject mrlir = o.optJSONObject("musicResponsiveListItemRenderer");
+            if (mrlir != null) {
+                YtmItem item = parseResponsiveItem(mrlir);
+                if (item != null && !item.title.isEmpty() && (!item.videoId.isEmpty() || !item.browseId.isEmpty())) {
+                    String key = !item.videoId.isEmpty() ? item.videoId : item.browseId;
+                    if (seen.add(key)) out.add(item);
+                }
+                return;
+            }
+            JSONObject mtrir = o.optJSONObject("musicTwoRowItemRenderer");
+            if (mtrir != null) {
+                YtmItem item = parseTwoRowItem(mtrir);
+                if (item != null && !item.title.isEmpty() && (!item.videoId.isEmpty() || !item.browseId.isEmpty())) {
+                    String key = !item.videoId.isEmpty() ? item.videoId : item.browseId;
+                    if (seen.add(key)) out.add(item);
+                }
+                return;
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    collectSearchItemsRecursive(o.opt(names.optString(i)), out, seen, limit);
+                    if (out.size() >= limit) return;
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                collectSearchItemsRecursive(arr.opt(i), out, seen, limit);
+                if (out.size() >= limit) return;
+            }
+        }
+    }
+
     public static YtmHomeFeed fetchHome(Context context, String chipParams) throws IOException {
         JSONObject root = postBrowse(context, "FEmusic_home", chipParams, null);
         YtmHomeFeed feed = new YtmHomeFeed();
@@ -969,20 +1027,49 @@ public final class YtmApiClient {
                 }
             }
 
-            // Try YouTube Music WEB_REMIX notification menu first
+            // Try YouTube WEB FEnotifications_inbox browse
             try {
-                JSONObject ytmMenuBody = new JSONObject();
-                ytmMenuBody.put("context", buildContextJson());
-                ytmMenuBody.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
-                JSONObject ytmMenuRoot = postInnerTube(context, API_BASE + "notification/get_notification_menu?prettyPrint=false", ytmMenuBody);
-                if (ytmMenuRoot != null) {
-                    collectNotificationsRecursive(ytmMenuRoot, out, true);
+                JSONObject webInboxBody = new JSONObject();
+                webInboxBody.put("context", buildWebContextJson());
+                webInboxBody.put("browseId", "FEnotifications_inbox");
+                JSONObject webInboxRoot = postWebInnerTube(context, YT_WEB_ORIGIN + "/youtubei/v1/browse?prettyPrint=false", webInboxBody);
+                if (webInboxRoot != null) {
+                    collectNotificationsRecursive(webInboxRoot, out, true);
                     if (!out.isEmpty()) return out;
                 }
             } catch (Throwable ignored) {
             }
 
-            // Fallback to YouTube Music New Releases so notifications stay 100% music-only
+            // Try YouTube WEB notification menu with continuation pagination (up to 3 pages)
+            try {
+                JSONObject body = new JSONObject();
+                body.put("context", buildWebContextJson());
+                body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
+                JSONObject root = postWebInnerTube(context, YT_NOTIF_MENU_URL, body);
+                if (root != null) {
+                    collectNotificationsRecursive(root, out, true);
+                    String cont = extractContinuationToken(root);
+                    int pages = 0;
+                    Set<String> seenCont = new HashSet<>();
+                    while (cont != null && !cont.isEmpty() && !seenCont.contains(cont) && pages < 3 && out.size() < 60) {
+                        seenCont.add(cont);
+                        pages++;
+                        JSONObject nextBody = new JSONObject();
+                        nextBody.put("context", buildWebContextJson());
+                        nextBody.put("continuation", cont);
+                        JSONObject nextRoot = postWebInnerTube(context, YT_NOTIF_MENU_URL, nextBody);
+                        if (nextRoot == null) break;
+                        int before = out.size();
+                        collectNotificationsRecursive(nextRoot, out, true);
+                        if (out.size() == before) break;
+                        cont = extractContinuationToken(nextRoot);
+                    }
+                    if (!out.isEmpty()) return out;
+                }
+            } catch (Throwable ignored) {
+            }
+
+            // Last resort: YouTube Music New Releases
             String[] ytmFeeds = new String[]{"FEmusic_new_releases_albums", "FEmusic_new_releases"};
             for (String feedId : ytmFeeds) {
                 try {

@@ -695,6 +695,87 @@ val ytMusicHomePatch = bytecodePatch(
         if (!fullMenuHooked) {
             throw PatchException("Failed to hook fullplayer/e.b()V overflow menu")
         }
+
+        // 16. Enable top toolbar Search (🔍) & Overflow (⋮) menu on YT Music tab (using list_spotify 0x7f100025)
+        val baseOnCreate = baseFragClass.methods.firstOrNull { m ->
+            m.name == "onCreate" &&
+                m.parameterTypes.size == 1 &&
+                m.parameterTypes[0].toString() == "Landroid/os/Bundle;"
+        } ?: throw PatchException("Could not find musiclibrary/ui/k.onCreate(Bundle)")
+
+        baseOnCreate.addInstructions(
+            1,
+            """
+            invoke-virtual { p0 }, Landroidx/fragment/app/G;->getArguments()Landroid/os/Bundle;
+            move-result-object v0
+            invoke-static { v0 }, $YTM_BRIDGE->isYtmFragmentArgs(Landroid/os/Bundle;)Z
+            move-result v0
+            if-eqz v0, :cond_ytm_has_menu_skip
+            const/4 v0, 0x1
+            invoke-virtual { p0, v0 }, Landroidx/fragment/app/G;->setHasOptionsMenu(Z)V
+            :cond_ytm_has_menu_skip
+            nop
+            """.trimIndent(),
+        )
+
+        val baseOnViewCreated = baseFragClass.methods.firstOrNull { m ->
+            m.name == "onViewCreated" &&
+                m.parameterTypes.size == 2 &&
+                m.parameterTypes[0].toString() == "Landroid/view/View;" &&
+                m.parameterTypes[1].toString() == "Landroid/os/Bundle;"
+        } ?: throw PatchException("Could not find musiclibrary/ui/k.onViewCreated(View, Bundle)")
+
+        val vcInsns = baseOnViewCreated.instructions.toList()
+        val superVcIdx = vcInsns.indexOfFirst { insn ->
+            insn.opcode == Opcode.INVOKE_SUPER &&
+                ((insn as? ReferenceInstruction)?.reference as? MethodReference)?.name == "onViewCreated"
+        }
+        if (superVcIdx < 0) {
+            throw PatchException("Could not find super.onViewCreated in musiclibrary/ui/k")
+        }
+        baseOnViewCreated.addInstructions(
+            superVcIdx + 1,
+            """
+            invoke-virtual { p0 }, Landroidx/fragment/app/G;->getArguments()Landroid/os/Bundle;
+            move-result-object v0
+            invoke-static { v0 }, $YTM_BRIDGE->isYtmFragmentArgs(Landroid/os/Bundle;)Z
+            move-result v0
+            if-eqz v0, :cond_ytm_toolbar_menu_skip
+            invoke-virtual { p0 }, Lcom/samsung/android/app/musiclibrary/ui/k;->t0()Lcom/samsung/android/app/musiclibrary/ui/menu/f;
+            move-result-object v0
+            const v1, 0x7f100025
+            const/4 v2, 0x1
+            invoke-static { v0, v1, v2 }, Lcom/google/firebase/a;->g(Lcom/samsung/android/app/musiclibrary/ui/menu/f;IZ)V
+            :cond_ytm_toolbar_menu_skip
+            nop
+            """.trimIndent(),
+        )
+
+        val baseOnOptions = baseFragClass.methods.firstOrNull { m ->
+            m.name == "onOptionsItemSelected" &&
+                m.parameterTypes.size == 1 &&
+                m.parameterTypes[0].toString() == "Landroid/view/MenuItem;" &&
+                m.returnType == "Z"
+        } ?: throw PatchException("Could not find musiclibrary/ui/k.onOptionsItemSelected(MenuItem)")
+
+        baseOnOptions.addInstructions(
+            0,
+            """
+            invoke-virtual { p0 }, Landroidx/fragment/app/G;->getArguments()Landroid/os/Bundle;
+            move-result-object v0
+            invoke-virtual { p0 }, Landroidx/fragment/app/G;->getActivity()Landroidx/fragment/app/L;
+            move-result-object v1
+            invoke-interface { p1 }, Landroid/view/MenuItem;->getItemId()I
+            move-result v2
+            invoke-static { v0, v1, v2 }, $YTM_BRIDGE->maybeHandleYtmMenuItem(Landroid/os/Bundle;Landroid/app/Activity;I)Z
+            move-result v0
+            if-eqz v0, :cond_ytm_menu_item_skip
+            const/4 v0, 0x1
+            return v0
+            :cond_ytm_menu_item_skip
+            nop
+            """.trimIndent(),
+        )
     }
 }
 

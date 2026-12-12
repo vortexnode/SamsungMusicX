@@ -1105,6 +1105,21 @@ public final class YtmBridge {
         }
     }
 
+    public static boolean isYtmFragmentArgs(Bundle args) {
+        return args != null && args.getBoolean(ARG_YTM_TAB, false);
+    }
+
+    public static boolean maybeHandleYtmMenuItem(Bundle args, Activity activity, int itemId) {
+        if (!isYtmFragmentArgs(args) || activity == null) {
+            return false;
+        }
+        if (itemId == 0x7f0b039b) {
+            YtmHomeView.showUnifiedSearchDialog(activity);
+            return true;
+        }
+        return false;
+    }
+
     private static void addOverflowItem(Menu menu, int id, String title, Runnable action) {
         MenuItem mi = menu.add(Menu.NONE, id, Menu.NONE, title);
         mi.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
