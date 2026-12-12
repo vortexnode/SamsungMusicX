@@ -86,7 +86,7 @@ public final class YtmTrackStore {
         args.putInt("value_2", mappedStart);
         args.putLongArray("value_3", arr);
         args.putInt("value_4", 0);
-        args.putBoolean("value_5", false);
+        args.putBoolean("value_5", true);
         args.putBundle("value_6", new Bundle());
         args.putLong("value_7", 0L);
 
