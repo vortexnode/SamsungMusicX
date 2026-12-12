@@ -2,6 +2,7 @@ package dev.vortexnode.samsungmusicx.extension;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.StatFs;
 
 import java.io.File;
 
@@ -16,6 +17,10 @@ public final class YtmSettingsStore {
     private static final String KEY_CACHE_ART = "cache_artwork";
     private static final String KEY_CACHE_AUDIO = "cache_audio";
     private static final String KEY_REMEMBER_QUEUE = "remember_queue";
+    private static final String KEY_DYNAMIC_QUEUE = "dynamic_queue";
+    private static final String KEY_WIFI_ONLY = "wifi_only_download";
+    private static final String KEY_SMART_DOWNLOAD = "smart_download";
+    private static final String KEY_RECENT_DOWNLOAD = "recent_download_enabled";
 
     private YtmSettingsStore() {
     }
@@ -66,6 +71,56 @@ public final class YtmSettingsStore {
     public static void setRememberQueueEnabled(Context context, boolean enabled) {
         if (context == null) return;
         prefs(context).edit().putBoolean(KEY_REMEMBER_QUEUE, enabled).apply();
+    }
+
+    public static boolean isDynamicQueueEnabled(Context context) {
+        if (context == null) return true;
+        return prefs(context).getBoolean(KEY_DYNAMIC_QUEUE, true);
+    }
+
+    public static void setDynamicQueueEnabled(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_DYNAMIC_QUEUE, enabled).apply();
+    }
+
+    public static boolean isWifiOnlyDownload(Context context) {
+        if (context == null) return true;
+        return prefs(context).getBoolean(KEY_WIFI_ONLY, true);
+    }
+
+    public static void setWifiOnlyDownload(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_WIFI_ONLY, enabled).apply();
+    }
+
+    public static boolean isSmartDownloadEnabled(Context context) {
+        if (context == null) return false;
+        return prefs(context).getBoolean(KEY_SMART_DOWNLOAD, false);
+    }
+
+    public static void setSmartDownloadEnabled(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_SMART_DOWNLOAD, enabled).apply();
+    }
+
+    public static boolean isRecentDownloadEnabled(Context context) {
+        if (context == null) return false;
+        return prefs(context).getBoolean(KEY_RECENT_DOWNLOAD, false);
+    }
+
+    public static void setRecentDownloadEnabled(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_RECENT_DOWNLOAD, enabled).apply();
+    }
+
+    public static long getAvailableStorageBytes(Context context) {
+        if (context == null) return 0L;
+        try {
+            StatFs sf = new StatFs(context.getApplicationContext().getFilesDir().getAbsolutePath());
+            return sf.getAvailableBytes();
+        } catch (Throwable ignored) {
+            return 0L;
+        }
     }
 
     public static File getAudioCacheDir(Context context) {

@@ -4,8 +4,15 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,6 +23,7 @@ import android.view.Window;
 import android.view.WindowInsetsController;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -25,21 +33,36 @@ import java.util.Locale;
 
 public final class YtmSettingsActivity extends Activity {
 
-    private TextView qualityValueView;
-    private TextView artCacheSummaryView;
-    private TextView audioCacheSummaryView;
-    private TextView accountSummaryView;
+    private static final int PAGE_MAIN = 0;
+    private static final int PAGE_DOWNLOADS = 1;
+    private static final int PAGE_PLAYER = 2;
+    private static final int PAGE_APPEARANCE = 3;
+    private static final int PAGE_ACCOUNT = 4;
+
+    private int currentPage = PAGE_MAIN;
+    private TextView headerTitleView;
+    private LinearLayout bodyLayout;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        buildUi();
+        buildShell();
+        renderPage(PAGE_MAIN);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refreshDynamicLabels();
+        renderPage(currentPage);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (currentPage != PAGE_MAIN) {
+            renderPage(PAGE_MAIN);
+            return;
+        }
+        super.onBackPressed();
     }
 
     private boolean isDark() {
@@ -56,15 +79,10 @@ public final class YtmSettingsActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    private void buildUi() {
+    private void buildShell() {
         boolean dark = isDark();
-        boolean ru = isRu();
         int bgColor = dark ? Color.parseColor("#000000") : Color.parseColor("#F2F2F7");
-        int cardColor = dark ? Color.parseColor("#1C1C1E") : Color.parseColor("#FFFFFF");
         int textPrimary = dark ? Color.parseColor("#F5F5F7") : Color.parseColor("#111114");
-        int textSecondary = dark ? Color.parseColor("#9E9EA8") : Color.parseColor("#6E6E77");
-        int dividerColor = dark ? Color.parseColor("#2C2C2E") : Color.parseColor("#E5E5EA");
-        int accentBlue = Color.parseColor("#3E7BFA");
 
         Window window = getWindow();
         if (window != null) {
@@ -86,151 +104,304 @@ public final class YtmSettingsActivity extends Activity {
         root.setBackgroundColor(bgColor);
         root.setFitsSystemWindows(true);
 
-        // One UI Header
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(10), dp(10), dp(16), dp(10));
 
         ImageView backBtn = new ImageView(this);
-        backBtn.setImageResource(android.R.drawable.ic_menu_revert);
         backBtn.setImageDrawable(createBackDrawable(textPrimary));
         backBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
-        backBtn.setOnClickListener(v -> finish());
+        backBtn.setOnClickListener(v -> onBackPressed());
         header.addView(backBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
-        TextView titleView = new TextView(this);
-        titleView.setText(ru ? "Настройки YouTube Music" : "YouTube Music Settings");
-        titleView.setTextColor(textPrimary);
-        titleView.setTextSize(20);
-        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        headerTitleView = new TextView(this);
+        headerTitleView.setTextColor(textPrimary);
+        headerTitleView.setTextSize(20);
+        headerTitleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tLp.leftMargin = dp(6);
-        header.addView(titleView, tLp);
-
+        header.addView(headerTitleView, tLp);
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(14), dp(4), dp(14), dp(24));
-
-        // Section 1: Audio & Playback
-        body.addView(createSectionHeader(ru ? "Звук и воспроизведение" : "Audio & Playback", textSecondary));
-        LinearLayout cardAudio = createCard(cardColor);
-
-        LinearLayout qualityRow = createRow(
-                ru ? "Качество звука" : "Audio quality",
-                "",
-                textPrimary,
-                accentBlue
-        );
-        qualityValueView = (TextView) qualityRow.getChildAt(1);
-        qualityRow.setOnClickListener(v -> showQualityDialog());
-        cardAudio.addView(qualityRow);
-        cardAudio.addView(createDivider(dividerColor));
-
-        cardAudio.addView(createSwitchRow(
-                ru ? "Сохранять очередь воспроизведения" : "Remember playback queue",
-                ru ? "Запоминать список треков YouTube Music" : "Keep YouTube Music queue across restarts",
-                YtmSettingsStore.isRememberQueueEnabled(this),
-                textPrimary,
-                textSecondary,
-                checked -> YtmSettingsStore.setRememberQueueEnabled(this, checked)
-        ));
-        body.addView(cardAudio);
-
-        // Section 2: Cache & Offline
-        body.addView(createSectionHeader(ru ? "Кэш и локальное сохранение" : "Cache & Offline Storage", textSecondary));
-        LinearLayout cardCache = createCard(cardColor);
-
-        cardCache.addView(createSwitchRow(
-                ru ? "Кэшировать обложки треков" : "Cache track artwork",
-                ru ? "Ускоряет загрузку обложек в плеере и списках" : "Speeds up cover art loading in player and lists",
-                YtmSettingsStore.isArtCacheEnabled(this),
-                textPrimary,
-                textSecondary,
-                checked -> YtmSettingsStore.setArtCacheEnabled(this, checked)
-        ));
-        cardCache.addView(createDivider(dividerColor));
-
-        LinearLayout clearArtRow = createRow(
-                ru ? "Очистить кэш обложек" : "Clear artwork cache",
-                "",
-                textPrimary,
-                textSecondary
-        );
-        artCacheSummaryView = (TextView) clearArtRow.getChildAt(1);
-        clearArtRow.setOnClickListener(v -> {
-            YtmSettingsStore.clearArtCache(this);
-            refreshDynamicLabels();
-            Toast.makeText(this, ru ? "Кэш обложек очищен" : "Artwork cache cleared", Toast.LENGTH_SHORT).show();
-        });
-        cardCache.addView(clearArtRow);
-        cardCache.addView(createDivider(dividerColor));
-
-        cardCache.addView(createSwitchRow(
-                ru ? "Локальное кэширование треков" : "Local track caching",
-                ru ? "Сохранять воспроизведенные треки для офлайн-доступа" : "Save played tracks locally for offline playback",
-                YtmSettingsStore.isAudioCacheEnabled(this),
-                textPrimary,
-                textSecondary,
-                checked -> YtmSettingsStore.setAudioCacheEnabled(this, checked)
-        ));
-        cardCache.addView(createDivider(dividerColor));
-
-        LinearLayout clearAudioRow = createRow(
-                ru ? "Очистить кэш треков" : "Clear track cache",
-                "",
-                textPrimary,
-                textSecondary
-        );
-        audioCacheSummaryView = (TextView) clearAudioRow.getChildAt(1);
-        clearAudioRow.setOnClickListener(v -> {
-            YtmSettingsStore.clearAudioCache(this);
-            refreshDynamicLabels();
-            Toast.makeText(this, ru ? "Кэш треков очищен" : "Track cache cleared", Toast.LENGTH_SHORT).show();
-        });
-        cardCache.addView(clearAudioRow);
-        body.addView(cardCache);
-
-        // Section 3: Account
-        body.addView(createSectionHeader(ru ? "Аккаунт" : "Account", textSecondary));
-        LinearLayout cardAccount = createCard(cardColor);
-
-        LinearLayout accountRow = createRow(
-                ru ? "Аккаунт Google / YouTube Music" : "Google / YouTube Music account",
-                "",
-                textPrimary,
-                accentBlue
-        );
-        accountSummaryView = (TextView) accountRow.getChildAt(1);
-        accountRow.setOnClickListener(v -> {
-            if (YtmAuthStore.isLoggedIn(this)) {
-                new AlertDialog.Builder(this)
-                        .setTitle(ru ? "Выйти из аккаунта?" : "Sign out?")
-                        .setMessage(ru ? "Персональные плейлисты и уведомления станут недоступны до повторного входа."
-                                : "Personal playlists and notifications will be unavailable until you sign in again.")
-                        .setPositiveButton(ru ? "Выйти" : "Sign out", (d, w) -> {
-                            YtmAuthStore.clear(this);
-                            refreshDynamicLabels();
-                        })
-                        .setNegativeButton(ru ? "Отмена" : "Cancel", null)
-                        .show();
-            } else {
-                startActivity(new Intent(this, YtmAuthActivity.class));
-            }
-        });
-        cardAccount.addView(accountRow);
-        body.addView(cardAccount);
-
-        scroll.addView(body);
+        bodyLayout = new LinearLayout(this);
+        bodyLayout.setOrientation(LinearLayout.VERTICAL);
+        bodyLayout.setPadding(dp(14), dp(4), dp(14), dp(28));
+        scroll.addView(bodyLayout);
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
         setContentView(root);
-        refreshDynamicLabels();
+    }
+
+    private void renderPage(int page) {
+        currentPage = page;
+        bodyLayout.removeAllViews();
+
+        boolean dark = isDark();
+        boolean ru = isRu();
+        int cardColor = dark ? Color.parseColor("#1C1C1E") : Color.parseColor("#FFFFFF");
+        int textPrimary = dark ? Color.parseColor("#F5F5F7") : Color.parseColor("#111114");
+        int textSecondary = dark ? Color.parseColor("#9E9EA8") : Color.parseColor("#6E6E77");
+        int dividerColor = dark ? Color.parseColor("#2C2C2E") : Color.parseColor("#E5E5EA");
+        int accentBlue = Color.parseColor("#3E7BFA");
+
+        if (page == PAGE_MAIN) {
+            headerTitleView.setText(ru ? "YouTube Music" : "YouTube Music");
+
+            // Контент
+            bodyLayout.addView(createSectionHeader(ru ? "Контент" : "Content", textSecondary));
+            LinearLayout cardContent = createCard(cardColor);
+            cardContent.addView(createNavRow(
+                    ru ? "Скачивание и хранение" : "Downloads & storage",
+                    (ru ? "Занято: " : "Used: ") + YtmSettingsStore.formatSize(YtmSettingsStore.getAudioCacheBytes(this))
+                            + " • " + qualityLabel(ru),
+                    textPrimary, textSecondary,
+                    () -> renderPage(PAGE_DOWNLOADS)
+            ));
+            cardContent.addView(createDivider(dividerColor));
+            cardContent.addView(createNavRow(
+                    ru ? "Лента и уведомления" : "Feed & notifications",
+                    ru ? "Музыкальные уведомления и фильтры ленты" : "Music notifications and feed filters",
+                    textPrimary, textSecondary,
+                    () -> Toast.makeText(
+                            this,
+                            ru ? "Уведомления доступны по колокольчику на вкладке YT Music"
+                                    : "Notifications are available via the bell on YT Music tab",
+                            Toast.LENGTH_SHORT
+                    ).show()
+            ));
+            bodyLayout.addView(cardContent);
+
+            // Воспроизведение
+            bodyLayout.addView(createSectionHeader(ru ? "Воспроизведение" : "Playback", textSecondary));
+            LinearLayout cardPlayback = createCard(cardColor);
+            cardPlayback.addView(createNavRow(
+                    ru ? "Проигрыватель" : "Player",
+                    (YtmSettingsStore.isDynamicQueueEnabled(this)
+                            ? (ru ? "Динамическая очередь: Вкл" : "Dynamic queue: On")
+                            : (ru ? "Динамическая очередь: Выкл" : "Dynamic queue: Off"))
+                            + " • " + qualityLabel(ru),
+                    textPrimary, accentBlue,
+                    () -> renderPage(PAGE_PLAYER)
+            ));
+            cardPlayback.addView(createDivider(dividerColor));
+            cardPlayback.addView(createNavRow(
+                    ru ? "Текст песни" : "Lyrics",
+                    ru ? "Синхронизированные тексты треков (скоро)" : "Synced track lyrics (coming soon)",
+                    textPrimary, textSecondary,
+                    () -> Toast.makeText(
+                            this,
+                            ru ? "Раздел текстов песен будет добавлен в следующем обновлении"
+                                    : "Lyrics settings will be added in the next update",
+                            Toast.LENGTH_SHORT
+                    ).show()
+            ));
+            bodyLayout.addView(cardPlayback);
+
+            // Приложение и аккаунт
+            bodyLayout.addView(createSectionHeader(ru ? "Приложение и прочее" : "App & Other", textSecondary));
+            LinearLayout cardApp = createCard(cardColor);
+            cardApp.addView(createNavRow(
+                    ru ? "Внешний вид и кэш обложек" : "Appearance & artwork cache",
+                    (ru ? "Кэш обложек: " : "Artwork cache: ")
+                            + YtmSettingsStore.formatSize(YtmSettingsStore.getArtCacheBytes(this)),
+                    textPrimary, textSecondary,
+                    () -> renderPage(PAGE_APPEARANCE)
+            ));
+            cardApp.addView(createDivider(dividerColor));
+            cardApp.addView(createNavRow(
+                    ru ? "Аккаунт и резервное копирование" : "Account & backup",
+                    YtmAuthStore.isLoggedIn(this)
+                            ? (ru ? "Вход в Google выполнен" : "Signed in to Google")
+                            : (ru ? "Вход не выполнен" : "Not signed in"),
+                    textPrimary, accentBlue,
+                    () -> renderPage(PAGE_ACCOUNT)
+            ));
+            bodyLayout.addView(cardApp);
+        } else if (page == PAGE_DOWNLOADS) {
+            headerTitleView.setText(ru ? "Скачивание и хранение" : "Downloads & storage");
+
+            bodyLayout.addView(createSectionHeader(ru ? "Хранилище" : "Storage", textSecondary));
+            LinearLayout storageCard = createCard(cardColor);
+            storageCard.setPadding(dp(18), dp(14), dp(18), dp(14));
+            long usedBytes = YtmSettingsStore.getAudioCacheBytes(this);
+            long freeBytes = YtmSettingsStore.getAvailableStorageBytes(this);
+
+            TextView availTv = new TextView(this);
+            availTv.setText((ru ? "Доступно: " : "Available: ") + YtmSettingsStore.formatSize(freeBytes));
+            availTv.setTextColor(textSecondary);
+            availTv.setTextSize(13);
+            availTv.setGravity(Gravity.END);
+            storageCard.addView(availTv);
+
+            ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(100);
+            int pct = (freeBytes + usedBytes) > 0 ? (int) Math.min(100L, Math.max(1L, (usedBytes * 100L) / (freeBytes + usedBytes))) : 0;
+            bar.setProgress(usedBytes == 0L ? 0 : pct);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+            bLp.topMargin = dp(8);
+            bLp.bottomMargin = dp(8);
+            storageCard.addView(bar, bLp);
+
+            TextView usedTv = new TextView(this);
+            usedTv.setText((ru ? "Занято: " : "Used: ") + YtmSettingsStore.formatSize(usedBytes));
+            usedTv.setTextColor(textSecondary);
+            usedTv.setTextSize(13);
+            storageCard.addView(usedTv);
+            bodyLayout.addView(storageCard);
+
+            bodyLayout.addView(createSectionHeader(ru ? "Параметры загрузки" : "Download options", textSecondary));
+            LinearLayout dlCard = createCard(cardColor);
+            dlCard.addView(createSwitchRow(
+                    ru ? "Скачивать только через Wi-Fi" : "Download over Wi-Fi only",
+                    ru ? "Экономия мобильного интернета при загрузках" : "Save mobile data during downloads",
+                    YtmSettingsStore.isWifiOnlyDownload(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setWifiOnlyDownload(this, checked)
+            ));
+            dlCard.addView(createDivider(dividerColor));
+            dlCard.addView(createRow(
+                    ru ? "Качество аудио" : "Audio quality",
+                    qualityLabel(ru),
+                    textPrimary, accentBlue,
+                    this::showQualityDialog
+            ));
+            dlCard.addView(createDivider(dividerColor));
+            dlCard.addView(createSwitchRow(
+                    ru ? "Умное скачивание" : "Smart downloads",
+                    ru ? "Автосохранение плейлистов и миксов для офлайна" : "Auto-save playlists and mixes for offline",
+                    YtmSettingsStore.isSmartDownloadEnabled(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setSmartDownloadEnabled(this, checked)
+            ));
+            dlCard.addView(createDivider(dividerColor));
+            dlCard.addView(createSwitchRow(
+                    ru ? "Недавно прослушанные" : "Recently played",
+                    ru ? "Сохранять до 200 недавно прослушанных треков" : "Keep up to 200 recently played tracks",
+                    YtmSettingsStore.isRecentDownloadEnabled(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setRecentDownloadEnabled(this, checked)
+            ));
+            dlCard.addView(createDivider(dividerColor));
+            dlCard.addView(createSwitchRow(
+                    ru ? "Кэшировать воспроизведенные треки" : "Cache played tracks",
+                    ru ? "Сохранять аудиофайлы локально при воспроизведении" : "Keep audio files locally during playback",
+                    YtmSettingsStore.isAudioCacheEnabled(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setAudioCacheEnabled(this, checked)
+            ));
+            dlCard.addView(createDivider(dividerColor));
+            dlCard.addView(createRow(
+                    ru ? "Удалить весь скачанный контент" : "Delete all downloaded content",
+                    (ru ? "Освободить " : "Free up ") + YtmSettingsStore.formatSize(usedBytes),
+                    Color.parseColor("#FF3B30"), textSecondary,
+                    () -> {
+                        YtmSettingsStore.clearAudioCache(this);
+                        Toast.makeText(this, ru ? "Скачанный кэш удален" : "Downloaded cache deleted", Toast.LENGTH_SHORT).show();
+                        renderPage(PAGE_DOWNLOADS);
+                    }
+            ));
+            bodyLayout.addView(dlCard);
+        } else if (page == PAGE_PLAYER) {
+            headerTitleView.setText(ru ? "Проигрыватель" : "Player");
+
+            bodyLayout.addView(createSectionHeader(ru ? "Очередь и поток" : "Queue & Stream", textSecondary));
+            LinearLayout card = createCard(cardColor);
+            card.addView(createSwitchRow(
+                    ru ? "Динамическая очередь воспроизведения" : "Dynamic playback queue",
+                    ru ? "Обновлять очередь воспроизведения и радио исходя из ваших действий при прослушивании"
+                            : "Update playback queue and radio based on your listening activity",
+                    YtmSettingsStore.isDynamicQueueEnabled(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setDynamicQueueEnabled(this, checked)
+            ));
+            card.addView(createDivider(dividerColor));
+            card.addView(createSwitchRow(
+                    ru ? "Сохранять очередь воспроизведения" : "Remember playback queue",
+                    ru ? "Не сбрасывать список треков при перезапуске" : "Keep track list across app restarts",
+                    YtmSettingsStore.isRememberQueueEnabled(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setRememberQueueEnabled(this, checked)
+            ));
+            card.addView(createDivider(dividerColor));
+            card.addView(createRow(
+                    ru ? "Качество аудио" : "Audio quality",
+                    qualityLabel(ru),
+                    textPrimary, accentBlue,
+                    this::showQualityDialog
+            ));
+            bodyLayout.addView(card);
+        } else if (page == PAGE_APPEARANCE) {
+            headerTitleView.setText(ru ? "Внешний вид и кэш" : "Appearance & cache");
+
+            bodyLayout.addView(createSectionHeader(ru ? "Обложки" : "Artwork", textSecondary));
+            LinearLayout card = createCard(cardColor);
+            card.addView(createSwitchRow(
+                    ru ? "Кэшировать обложки треков" : "Cache track artwork",
+                    ru ? "Ускоряет загрузку обложек в плеере и списках" : "Speeds up cover art loading",
+                    YtmSettingsStore.isArtCacheEnabled(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setArtCacheEnabled(this, checked)
+            ));
+            card.addView(createDivider(dividerColor));
+            card.addView(createRow(
+                    ru ? "Очистить кэш обложек" : "Clear artwork cache",
+                    (ru ? "Занято: " : "Used: ") + YtmSettingsStore.formatSize(YtmSettingsStore.getArtCacheBytes(this)),
+                    textPrimary, textSecondary,
+                    () -> {
+                        YtmSettingsStore.clearArtCache(this);
+                        Toast.makeText(this, ru ? "Кэш обложек очищен" : "Artwork cache cleared", Toast.LENGTH_SHORT).show();
+                        renderPage(PAGE_APPEARANCE);
+                    }
+            ));
+            bodyLayout.addView(card);
+        } else if (page == PAGE_ACCOUNT) {
+            headerTitleView.setText(ru ? "Аккаунт и резервное копирование" : "Account & backup");
+
+            bodyLayout.addView(createSectionHeader(ru ? "Аккаунт" : "Account", textSecondary));
+            LinearLayout card = createCard(cardColor);
+            boolean loggedIn = YtmAuthStore.isLoggedIn(this);
+            card.addView(createRow(
+                    ru ? "Аккаунт Google / YouTube Music" : "Google / YouTube Music account",
+                    loggedIn
+                            ? (ru ? "Вход выполнен (нажмите, чтобы выйти)" : "Signed in (tap to sign out)")
+                            : (ru ? "Не выполнен (нажмите, чтобы войти)" : "Signed out (tap to sign in)"),
+                    textPrimary, accentBlue,
+                    () -> {
+                        if (YtmAuthStore.isLoggedIn(this)) {
+                            new AlertDialog.Builder(this)
+                                    .setTitle(ru ? "Выйти из аккаунта?" : "Sign out?")
+                                    .setMessage(ru ? "Персональные плейлисты и уведомления станут недоступны до повторного входа."
+                                            : "Personal playlists and notifications will be unavailable until you sign in again.")
+                                    .setPositiveButton(ru ? "Выйти" : "Sign out", (d, w) -> {
+                                        YtmAuthStore.clear(this);
+                                        renderPage(PAGE_ACCOUNT);
+                                    })
+                                    .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                                    .show();
+                        } else {
+                            startActivity(new Intent(this, YtmAuthActivity.class));
+                        }
+                    }
+            ));
+            bodyLayout.addView(card);
+        }
+    }
+
+    private String qualityLabel(boolean ru) {
+        String q = YtmSettingsStore.getAudioQuality(this);
+        if (YtmSettingsStore.QUALITY_LOW.equals(q)) {
+            return ru ? "Экономия (до 64 kbps)" : "Data saver (up to 64 kbps)";
+        }
+        if (YtmSettingsStore.QUALITY_MEDIUM.equals(q)) {
+            return ru ? "Среднее (128 kbps)" : "Medium (128 kbps)";
+        }
+        return ru ? "Высокое (до 256 kbps)" : "High (up to 256 kbps)";
     }
 
     private void showQualityDialog() {
@@ -252,42 +423,14 @@ public final class YtmSettingsActivity extends Activity {
             }
         }
         new AlertDialog.Builder(this)
-                .setTitle(ru ? "Качество звука" : "Audio quality")
+                .setTitle(ru ? "Качество аудио" : "Audio quality")
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                     YtmSettingsStore.setAudioQuality(this, values[which]);
-                    refreshDynamicLabels();
                     dialog.dismiss();
+                    renderPage(currentPage);
                 })
                 .setNegativeButton(ru ? "Отмена" : "Cancel", null)
                 .show();
-    }
-
-    private void refreshDynamicLabels() {
-        boolean ru = isRu();
-        String q = YtmSettingsStore.getAudioQuality(this);
-        if (qualityValueView != null) {
-            if (YtmSettingsStore.QUALITY_LOW.equals(q)) {
-                qualityValueView.setText(ru ? "Экономия трафика (до 64 kbps)" : "Data saver (up to 64 kbps)");
-            } else if (YtmSettingsStore.QUALITY_MEDIUM.equals(q)) {
-                qualityValueView.setText(ru ? "Среднее (128 kbps)" : "Medium (128 kbps)");
-            } else {
-                qualityValueView.setText(ru ? "Высокое (до 256 kbps)" : "High (up to 256 kbps)");
-            }
-        }
-        if (artCacheSummaryView != null) {
-            artCacheSummaryView.setText((ru ? "Занято: " : "Used: ")
-                    + YtmSettingsStore.formatSize(YtmSettingsStore.getArtCacheBytes(this)));
-        }
-        if (audioCacheSummaryView != null) {
-            audioCacheSummaryView.setText((ru ? "Занято: " : "Used: ")
-                    + YtmSettingsStore.formatSize(YtmSettingsStore.getAudioCacheBytes(this)));
-        }
-        if (accountSummaryView != null) {
-            boolean loggedIn = YtmAuthStore.isLoggedIn(this);
-            accountSummaryView.setText(loggedIn
-                    ? (ru ? "Вход выполнен (нажмите, чтобы выйти)" : "Signed in (tap to sign out)")
-                    : (ru ? "Не выполнен (нажмите, чтобы войти)" : "Signed out (tap to sign in)"));
-        }
     }
 
     private TextView createSectionHeader(String text, int color) {
@@ -321,7 +464,51 @@ public final class YtmSettingsActivity extends Activity {
         return v;
     }
 
-    private LinearLayout createRow(String title, String summary, int titleColor, int summaryColor) {
+    private LinearLayout createNavRow(
+            String title,
+            String summary,
+            int titleColor,
+            int summaryColor,
+            Runnable onClick
+    ) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(18), dp(14), dp(16), dp(14));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextColor(titleColor);
+        t.setTextSize(16);
+        texts.addView(t);
+
+        TextView s = new TextView(this);
+        s.setText(summary);
+        s.setTextColor(summaryColor);
+        s.setTextSize(13);
+        s.setPadding(0, dp(2), 0, 0);
+        texts.addView(s);
+        row.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView arrow = new ImageView(this);
+        arrow.setImageDrawable(createChevronDrawable(summaryColor));
+        row.addView(arrow, new LinearLayout.LayoutParams(dp(18), dp(18)));
+
+        row.setOnClickListener(v -> {
+            if (onClick != null) onClick.run();
+        });
+        return row;
+    }
+
+    private LinearLayout createRow(
+            String title,
+            String summary,
+            int titleColor,
+            int summaryColor,
+            Runnable onClick
+    ) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(dp(18), dp(14), dp(18), dp(14));
@@ -338,6 +525,10 @@ public final class YtmSettingsActivity extends Activity {
         s.setTextSize(13);
         s.setPadding(0, dp(2), 0, 0);
         row.addView(s);
+
+        row.setOnClickListener(v -> {
+            if (onClick != null) onClick.run();
+        });
         return row;
     }
 
@@ -386,22 +577,22 @@ public final class YtmSettingsActivity extends Activity {
         return row;
     }
 
-    private android.graphics.drawable.Drawable createBackDrawable(final int color) {
-        return new android.graphics.drawable.Drawable() {
-            private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private Drawable createBackDrawable(final int color) {
+        return new Drawable() {
+            private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
 
             @Override
-            public void draw(android.graphics.Canvas canvas) {
+            public void draw(Canvas canvas) {
                 p.setColor(color);
-                p.setStyle(android.graphics.Paint.Style.STROKE);
+                p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(dp(2));
-                p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-                p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
-                android.graphics.Rect b = getBounds();
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+                Rect b = getBounds();
                 float cx = b.centerX();
                 float cy = b.centerY();
                 float r = dp(6);
-                android.graphics.Path path = new android.graphics.Path();
+                Path path = new Path();
                 path.moveTo(cx + r * 0.4f, cy - r);
                 path.lineTo(cx - r * 0.6f, cy);
                 path.lineTo(cx + r * 0.4f, cy + r);
@@ -414,13 +605,52 @@ public final class YtmSettingsActivity extends Activity {
             }
 
             @Override
-            public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            public void setColorFilter(ColorFilter colorFilter) {
                 p.setColorFilter(colorFilter);
             }
 
             @Override
             public int getOpacity() {
-                return android.graphics.PixelFormat.TRANSLUCENT;
+                return PixelFormat.TRANSLUCENT;
+            }
+        };
+    }
+
+    private Drawable createChevronDrawable(final int color) {
+        return new Drawable() {
+            private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            @Override
+            public void draw(Canvas canvas) {
+                p.setColor(color);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(1) * 1.6f);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+                Rect b = getBounds();
+                float cx = b.centerX();
+                float cy = b.centerY();
+                float r = dp(4);
+                Path path = new Path();
+                path.moveTo(cx - r * 0.4f, cy - r);
+                path.lineTo(cx + r * 0.5f, cy);
+                path.lineTo(cx - r * 0.4f, cy + r);
+                canvas.drawPath(path, p);
+            }
+
+            @Override
+            public void setAlpha(int alpha) {
+                p.setAlpha(alpha);
+            }
+
+            @Override
+            public void setColorFilter(ColorFilter colorFilter) {
+                p.setColorFilter(colorFilter);
+            }
+
+            @Override
+            public int getOpacity() {
+                return PixelFormat.TRANSLUCENT;
             }
         };
     }

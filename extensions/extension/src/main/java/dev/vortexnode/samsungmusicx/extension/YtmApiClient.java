@@ -786,12 +786,26 @@ public final class YtmApiClient {
         List<YtmNotification> out = new ArrayList<>();
         if (context == null || !YtmAuthStore.isLoggedIn(context)) return out;
         try {
+            // 1. Try YouTube Music's own Activity / Notifications browse endpoints first
+            String[] ytmBrowseIds = new String[]{"FEmusic_activity", "FEnotifications_inbox"};
+            for (String bid : ytmBrowseIds) {
+                try {
+                    JSONObject ytmRoot = postBrowse(context, bid, null, null);
+                    if (ytmRoot != null) {
+                        collectNotificationsRecursive(ytmRoot, out, false);
+                        if (!out.isEmpty()) return out;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            // 2. Fallback to YouTube WEB notifications menu, filtering out non-music comment spam
             JSONObject body = new JSONObject();
             body.put("context", buildWebContextJson());
             body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
             JSONObject root = postWebInnerTube(context, YT_NOTIF_MENU_URL, body);
             if (root != null) {
-                collectNotificationsRecursive(root, out);
+                collectNotificationsRecursive(root, out, true);
             }
         } catch (IOException ioe) {
             throw ioe;
@@ -801,7 +815,20 @@ public final class YtmApiClient {
         return out;
     }
 
-    private static void collectNotificationsRecursive(Object node, List<YtmNotification> out) {
+    private static boolean isCommentOrSocialSpam(String msg) {
+        if (msg == null) return false;
+        String lower = msg.toLowerCase(Locale.US);
+        return lower.contains("оставил комментарий")
+                || lower.contains("ваш комментарий")
+                || lower.contains("под вашим комментарием")
+                || lower.contains("ответил на ваш комментарий")
+                || lower.contains("commented:")
+                || lower.contains("liked your comment")
+                || lower.contains("replied to your comment")
+                || lower.contains("your comment");
+    }
+
+    private static void collectNotificationsRecursive(Object node, List<YtmNotification> out, boolean filterComments) {
         if (node instanceof JSONObject) {
             JSONObject o = (JSONObject) node;
             JSONObject nr = o.optJSONObject("notificationRenderer");
@@ -824,7 +851,7 @@ public final class YtmApiClient {
                     if (we != null) videoId = we.optString("videoId", "");
                 }
                 boolean read = nr.optBoolean("read", true);
-                if (!msg.isEmpty()) {
+                if (!msg.isEmpty() && (!filterComments || !isCommentOrSocialSpam(msg))) {
                     out.add(new YtmNotification(msg, time, thumb, browseId, videoId, read));
                 }
             }
@@ -832,13 +859,86 @@ public final class YtmApiClient {
             if (names != null) {
                 for (int i = 0; i < names.length(); i++) {
                     String k = names.optString(i);
-                    collectNotificationsRecursive(o.opt(k), out);
+                    collectNotificationsRecursive(o.opt(k), out, filterComments);
                 }
             }
         } else if (node instanceof JSONArray) {
             JSONArray arr = (JSONArray) node;
             for (int i = 0; i < arr.length(); i++) {
-                collectNotificationsRecursive(arr.opt(i), out);
+                collectNotificationsRecursive(arr.opt(i), out, filterComments);
+            }
+        }
+    }
+
+    public static List<YtmItem> fetchRadioQueue(Context context, String seedVideoId) {
+        List<YtmItem> out = new ArrayList<>();
+        if (context == null || seedVideoId == null || seedVideoId.isEmpty()) return out;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            body.put("videoId", seedVideoId);
+            body.put("playlistId", "RDAMVM" + seedVideoId);
+            body.put("isAudioOnly", true);
+            body.put("enablePersistentPlaylistPanel", true);
+            body.put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL");
+            JSONObject root = postInnerTube(context, API_BASE + "next?prettyPrint=false", body);
+            if (root != null) {
+                Set<String> seen = new HashSet<>();
+                seen.add(seedVideoId);
+                collectRadioQueueRecursive(root, out, seen, 20);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static void collectRadioQueueRecursive(Object node, List<YtmItem> out, Set<String> seen, int limit) {
+        if (out.size() >= limit) return;
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONObject ppvr = o.optJSONObject("playlistPanelVideoRenderer");
+            if (ppvr == null) {
+                JSONObject wrapper = o.optJSONObject("playlistPanelVideoWrapperRenderer");
+                if (wrapper != null) {
+                    JSONObject primary = wrapper.optJSONObject("primaryRenderer");
+                    if (primary != null) {
+                        ppvr = primary.optJSONObject("playlistPanelVideoRenderer");
+                    }
+                }
+            }
+            if (ppvr != null) {
+                String vid = ppvr.optString("videoId", "");
+                if (!vid.isEmpty() && !seen.contains(vid)) {
+                    seen.add(vid);
+                    String title = readRuns(ppvr.optJSONObject("title"));
+                    String subtitle = readRuns(ppvr.optJSONObject("shortBylineText"));
+                    if (subtitle.isEmpty()) subtitle = readRuns(ppvr.optJSONObject("longBylineText"));
+                    String length = readRuns(ppvr.optJSONObject("lengthText"));
+                    if (!length.isEmpty() && !subtitle.isEmpty()) {
+                        subtitle = subtitle + " • " + length;
+                    } else if (!length.isEmpty()) {
+                        subtitle = length;
+                    }
+                    String thumb = extractLastDirectThumb(ppvr.optJSONObject("thumbnail"));
+                    if (thumb.isEmpty()) {
+                        thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+                    }
+                    out.add(new YtmItem(title.isEmpty() ? vid : title, subtitle, "", "", vid, thumb));
+                    if (out.size() >= limit) return;
+                }
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    collectRadioQueueRecursive(o.opt(names.optString(i)), out, seen, limit);
+                    if (out.size() >= limit) return;
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                collectRadioQueueRecursive(arr.opt(i), out, seen, limit);
+                if (out.size() >= limit) return;
             }
         }
     }
