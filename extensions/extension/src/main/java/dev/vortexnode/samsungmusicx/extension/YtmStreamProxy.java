@@ -32,6 +32,8 @@ public final class YtmStreamProxy {
             "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 14; en_US; Quest 3; Build/UP1A.231005.007; Cronet/122.0.6261.105)";
     private static final String UA_IOS =
             "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)";
+    private static final String UA_MUSIC =
+            "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; en_US) gzip";
     private static final String UA_WEB =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -235,6 +237,9 @@ public final class YtmStreamProxy {
         if (resolved == null) {
             resolved = fetchPlayerStream(context, videoId, "IOS");
         }
+        if (resolved == null) {
+            resolved = fetchPlayerStream(context, videoId, "ANDROID_MUSIC");
+        }
         if (resolved == null && context != null && YtmAuthStore.isLoggedIn(context)) {
             resolved = fetchPlayerStream(context, videoId, "WEB_REMIX");
         }
@@ -248,10 +253,14 @@ public final class YtmStreamProxy {
         try {
             JSONObject client = new JSONObject();
             String ua;
+            String clientId;
+            String clientVer;
             String targetUrl = PLAYER_URL_YT;
             if ("ANDROID_VR".equals(clientType)) {
+                clientVer = "1.60.19";
+                clientId = "28";
                 client.put("clientName", "ANDROID_VR");
-                client.put("clientVersion", "1.60.19");
+                client.put("clientVersion", clientVer);
                 client.put("deviceMake", "Oculus");
                 client.put("deviceModel", "Quest 3");
                 client.put("androidSdkVersion", 34);
@@ -259,16 +268,30 @@ public final class YtmStreamProxy {
                 client.put("osVersion", "14");
                 ua = UA_VR;
             } else if ("IOS".equals(clientType)) {
+                clientVer = "19.45.4";
+                clientId = "5";
                 client.put("clientName", "IOS");
-                client.put("clientVersion", "19.45.4");
+                client.put("clientVersion", clientVer);
                 client.put("deviceMake", "Apple");
                 client.put("deviceModel", "iPhone16,2");
                 client.put("osName", "iPhone");
                 client.put("osVersion", "18.1.0.22B83");
                 ua = UA_IOS;
+            } else if ("ANDROID_MUSIC".equals(clientType)) {
+                clientVer = "7.29.52";
+                clientId = "21";
+                client.put("clientName", "ANDROID_MUSIC");
+                client.put("clientVersion", clientVer);
+                client.put("androidSdkVersion", 34);
+                client.put("osName", "Android");
+                client.put("osVersion", "14");
+                ua = UA_MUSIC;
+                targetUrl = PLAYER_URL_YTM;
             } else {
+                clientVer = "1.20241106.01.00";
+                clientId = "67";
                 client.put("clientName", "WEB_REMIX");
-                client.put("clientVersion", "1.20241106.01.00");
+                client.put("clientVersion", clientVer);
                 ua = UA_WEB;
                 targetUrl = PLAYER_URL_YTM;
             }
@@ -291,6 +314,8 @@ public final class YtmStreamProxy {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             conn.setRequestProperty("User-Agent", ua);
+            conn.setRequestProperty("X-YouTube-Client-Name", clientId);
+            conn.setRequestProperty("X-YouTube-Client-Version", clientVer);
             if ("WEB_REMIX".equals(clientType) && context != null && YtmAuthStore.isLoggedIn(context)) {
                 String auth = YtmAuthStore.buildSapisidHashAuth(context);
                 if (!auth.isEmpty()) conn.setRequestProperty("Authorization", auth);

@@ -29,6 +29,8 @@ private val ytMusicResourcePatch = resourcePatch(
             val app = doc.getElementsByTagName("application").item(0) as? Element
                 ?: throw PatchException("Could not find <application> in AndroidManifest.xml")
 
+            app.removeAttributeNS(ANDROID_NS, "networkSecurityConfig")
+            app.removeAttribute("android:networkSecurityConfig")
             app.setAttributeNS(ANDROID_NS, "android:usesCleartextTraffic", "true")
 
             for (actName in listOf(YTM_AUTH_ACTIVITY, YTM_PLAYLIST_ACTIVITY)) {
