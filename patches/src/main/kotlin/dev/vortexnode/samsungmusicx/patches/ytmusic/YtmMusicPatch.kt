@@ -1,6 +1,7 @@
 package dev.vortexnode.samsungmusicx.patches.ytmusic
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.removeInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.patch.AppTarget
@@ -494,20 +495,18 @@ val ytMusicHomePatch = bytecodePatch(
                 val idsReg = "v${five.registerD}"
                 val bundleReg = "v${five.registerE}"
                 method.addInstructions(
-                    i + 1,
-                    """
-                    :cond_ytm_plus_done
-                    nop
-                    """.trimIndent(),
-                )
-                method.addInstructions(
                     i,
                     """
                     invoke-static { $actReg, $idsReg }, $YTM_BRIDGE->maybeHandleFullPlayerPlus(Landroid/app/Activity;[J)Z
                     move-result $bundleReg
                     if-nez $bundleReg, :cond_ytm_plus_done
+                    const/4 $bundleReg, 0x0
+                    invoke-static { $actReg, $idsReg, $bundleReg }, Lcom/google/firebase/a;->J(Landroid/app/Activity;[JLandroid/os/Bundle;)V
+                    :cond_ytm_plus_done
+                    nop
                     """.trimIndent(),
                 )
+                method.removeInstruction(i + 6)
                 plusHooked = true
                 break
             }
