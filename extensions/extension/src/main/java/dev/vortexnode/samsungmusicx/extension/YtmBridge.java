@@ -101,9 +101,16 @@ public final class YtmBridge {
             showDiagnosticToast(context, "YTM proxy error: " + YtmStreamProxy.getLastError());
             return "";
         }
+        long bytesBefore = YtmStreamProxy.getTotalBytesServed();
         if (!YtmStreamProxy.preResolve(videoId)) {
             showDiagnosticToast(context, "YTM stream error: " + YtmStreamProxy.getLastError());
+            return streamUrl;
         }
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (YtmStreamProxy.getTotalBytesServed() == bytesBefore) {
+                showDiagnosticToast(context, "YTM diag: " + YtmStreamProxy.getDebugStatus());
+            }
+        }, 4000L);
         return streamUrl;
     }
 

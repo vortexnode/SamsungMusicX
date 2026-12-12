@@ -24,18 +24,19 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Local HTTP proxy for streaming YouTube Music audio into Samsung Music's MediaPlayer.
- * Client parameters, endpoints, visitorData handling, pcm2 check, and 10 MiB range cap
- * are aligned with MorpheApp/morphe-patches (ClientType, PlayerRoutes, VisitorIdRequester,
- * StreamingDataRequest, SpoofVideoStreamsPatch).
+ * Client parameters, endpoints, visitorData handling, pcm2 check, and chunked Range streaming
+ * are aligned with MorpheApp/morphe-patches.
  */
 public final class YtmStreamProxy {
 
     private static final String YT_API_BASE = "https://youtubei.googleapis.com/youtubei/v1/";
     private static final long CACHE_TTL_MS = 3L * 60L * 60L * 1000L;
     private static final long MAX_STREAM_RANGE_LENGTH = 10L * 1024L * 1024L;
+    private static final long CHUNK_SIZE_BYTES = 2L * 1024L * 1024L;
 
     private static final class ClientSpec {
         final String key;
@@ -157,13 +158,15 @@ public final class YtmStreamProxy {
     };
 
     private static final class CachedStream {
+        final String clientKey;
         final String url;
         final String userAgent;
         final String mimeType;
         final long contentLength;
         final long expiresAtMs;
 
-        CachedStream(String url, String userAgent, String mimeType, long contentLength, long expiresAtMs) {
+        CachedStream(String clientKey, String url, String userAgent, String mimeType, long contentLength, long expiresAtMs) {
+            this.clientKey = clientKey;
             this.url = url;
             this.userAgent = userAgent;
             this.mimeType = mimeType;
@@ -180,6 +183,8 @@ public final class YtmStreamProxy {
     private static volatile ServerSocket serverSocket;
     private static volatile int port = -1;
     private static volatile String lastError = "";
+    private static volatile String lastDebugStatus = "init";
+    private static final AtomicLong TOTAL_BYTES_SERVED = new AtomicLong(0);
 
     private YtmStreamProxy() {
     }
@@ -188,13 +193,28 @@ public final class YtmStreamProxy {
         return lastError;
     }
 
+    public static String getDebugStatus() {
+        return lastDebugStatus + " bytes=" + TOTAL_BYTES_SERVED.get();
+    }
+
+    public static long getTotalBytesServed() {
+        return TOTAL_BYTES_SERVED.get();
+    }
+
     public static Context getAppContext() {
         return appContext;
     }
 
     public static boolean preResolve(String videoId) {
         if (videoId == null || videoId.isEmpty()) return false;
-        return resolveStream(videoId, false) != null;
+        lastDebugStatus = "preResolve:" + videoId;
+        CachedStream cs = resolveStream(videoId, false);
+        if (cs != null) {
+            lastDebugStatus = "resolved:" + cs.clientKey + ":" + cs.mimeType + ":clen=" + cs.contentLength;
+            return true;
+        }
+        lastDebugStatus = "resolveFail:" + lastError;
+        return false;
     }
 
     public static synchronized int ensureStarted(Context context) {
@@ -276,9 +296,15 @@ public final class YtmStreamProxy {
                 return;
             }
 
+            lastDebugStatus = "http:" + method + ":" + (rangeHeader == null ? "noRange" : rangeHeader);
             CachedStream stream = resolveStream(videoId, false);
             if (stream == null) {
                 sendError(out, 502, lastError.isEmpty() ? "No stream" : lastError);
+                return;
+            }
+
+            if (rangeHeader == null && stream.contentLength > 0 && !"HEAD".equals(method)) {
+                streamChunkedFull(stream, out, videoId);
                 return;
             }
 
@@ -299,6 +325,7 @@ public final class YtmStreamProxy {
 
             if (code >= 400) {
                 lastError = "upstream:" + code;
+                lastDebugStatus = "httpErr:" + code;
                 conn.disconnect();
                 sendError(out, code, "Upstream " + code);
                 return;
@@ -328,6 +355,7 @@ public final class YtmStreamProxy {
             }
             hdr.append("Connection: close\r\n\r\n");
             out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+            lastDebugStatus = "httpResp:" + code + ":" + contentType;
 
             if (!"HEAD".equals(method)) {
                 try (InputStream in = new BufferedInputStream(conn.getInputStream(), 32768)) {
@@ -335,12 +363,65 @@ public final class YtmStreamProxy {
                     int n;
                     while ((n = in.read(buf)) != -1) {
                         out.write(buf, 0, n);
+                        TOTAL_BYTES_SERVED.addAndGet(n);
                     }
                 }
             }
             out.flush();
             conn.disconnect();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastDebugStatus = "sockEnd:" + t.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * Serves a full 200 OK response to MediaPlayer while fetching from googlevideo.com
+     * in <= 2 MiB Range chunks to prevent YouTube server-side 1x throttling.
+     */
+    private static void streamChunkedFull(CachedStream stream, OutputStream out, String videoId) throws IOException {
+        long total = stream.contentLength;
+        StringBuilder hdr = new StringBuilder();
+        hdr.append("HTTP/1.1 200 OK\r\n");
+        hdr.append("Content-Type: ").append(stream.mimeType).append("\r\n");
+        hdr.append("Accept-Ranges: bytes\r\n");
+        hdr.append("Content-Length: ").append(total).append("\r\n");
+        hdr.append("Connection: close\r\n\r\n");
+        out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+        out.flush();
+        lastDebugStatus = "chunk200:" + stream.mimeType + ":len=" + total;
+
+        long offset = 0;
+        byte[] buf = new byte[32768];
+        while (offset < total) {
+            long end = Math.min(offset + CHUNK_SIZE_BYTES - 1, total - 1);
+            String range = "bytes=" + offset + "-" + end;
+            HttpURLConnection conn = openUpstream(stream, "GET", range);
+            int code = conn.getResponseCode();
+            if (code == 403 || code == 410) {
+                conn.disconnect();
+                STREAM_CACHE.remove(videoId);
+                CachedStream refreshed = resolveStream(videoId, true);
+                if (refreshed == null) break;
+                stream = refreshed;
+                conn = openUpstream(stream, "GET", range);
+                code = conn.getResponseCode();
+            }
+            if (code >= 400) {
+                conn.disconnect();
+                lastDebugStatus = "chunkErr:" + code;
+                break;
+            }
+            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 32768)) {
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    offset += n;
+                    TOTAL_BYTES_SERVED.addAndGet(n);
+                }
+            } finally {
+                conn.disconnect();
+            }
+            out.flush();
         }
     }
 
@@ -373,8 +454,8 @@ public final class YtmStreamProxy {
             throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(stream.url).openConnection();
         conn.setRequestMethod("HEAD".equals(method) ? "HEAD" : "GET");
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(15000);
         conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", stream.userAgent);
         if (rangeHeader != null && !rangeHeader.isEmpty()) {
@@ -452,8 +533,8 @@ public final class YtmStreamProxy {
             String url = YT_API_BASE + "visitor_id?prettyPrint=false&fields=responseContext.visitorData";
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(6000);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Accept-Language", "en-GB, en;q=0.9");
             conn.setRequestProperty("Content-Type", "application/json");
@@ -543,8 +624,8 @@ public final class YtmStreamProxy {
 
             HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(15000);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("User-Agent", spec.userAgent);
@@ -623,7 +704,7 @@ public final class YtmStreamProxy {
 
             long clen = parseContentLength(best, url);
             return new PlayerFetchResult(
-                    new CachedStream(url, spec.userAgent, mime, clen, System.currentTimeMillis() + CACHE_TTL_MS),
+                    new CachedStream(spec.key, url, spec.userAgent, mime, clen, System.currentTimeMillis() + CACHE_TTL_MS),
                     false
             );
         } catch (Throwable t) {
@@ -653,8 +734,8 @@ public final class YtmStreamProxy {
         HttpURLConnection conn = null;
         try {
             conn = openUpstream(stream, "GET", "bytes=0-1");
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(6000);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
             int code = conn.getResponseCode();
             if (code == 200 || code == 206) {
                 return true;
