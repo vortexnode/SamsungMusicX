@@ -994,8 +994,6 @@ public final class YtmApiClient {
                 } catch (Throwable ignored) {
                 }
             }
-        } catch (IOException ioe) {
-            throw ioe;
         } catch (Exception e) {
             throw new IOException(e.getMessage(), e);
         }
