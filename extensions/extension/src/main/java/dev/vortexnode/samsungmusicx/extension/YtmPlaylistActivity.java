@@ -55,6 +55,7 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
 
     private static final ExecutorService IMG_EXEC = Executors.newFixedThreadPool(4);
     private static final LruCache<String, Bitmap> THUMB_CACHE = new LruCache<>(150);
+    private static final LruCache<String, YtmApiClient.YtmPlaylistResult> PLAYLIST_CACHE = new LruCache<>(16);
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -70,6 +71,8 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
     private ListView listView;
     private TrackAdapter adapter;
     private YtmApiClient.YtmPlaylistResult currentResult;
+    private String currentBrowseId = "";
+    private String currentInitialThumb = "";
 
     // Floating pill Mini-Player views
     private LinearLayout miniPlayerPill;
@@ -134,6 +137,8 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         String browseId = getIntent().getStringExtra(EXTRA_BROWSE_ID);
         String initialTitle = getIntent().getStringExtra(EXTRA_TITLE);
         String initialThumb = getIntent().getStringExtra(EXTRA_THUMB_URL);
+        currentBrowseId = browseId != null ? browseId : "";
+        currentInitialThumb = initialThumb != null ? initialThumb : "";
 
         FrameLayout outerRoot = new FrameLayout(this);
         outerRoot.setBackgroundColor(pal.windowBg);
@@ -163,7 +168,10 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
             backBtn.setImageResource(android.R.drawable.ic_media_previous);
         }
         backBtn.setContentDescription(ru ? "Назад" : "Back");
-        backBtn.setOnClickListener(v -> finish());
+        backBtn.setOnClickListener(v -> {
+            YtmBridge.clearReturnPlaylist();
+            finish();
+        });
         topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         contentCol.addView(topBar, new LinearLayout.LayoutParams(
@@ -343,10 +351,10 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         pill.addView(nextBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
         ImageButton openBtn = makeMiniIconBtn("music_player_ic_queue", android.R.drawable.ic_menu_sort_by_size);
-        openBtn.setOnClickListener(v -> YtmBridge.openFullPlayer(this));
+        openBtn.setOnClickListener(v -> openFullPlayerFromPlaylist());
         pill.addView(openBtn, new LinearLayout.LayoutParams(dp(38), dp(38)));
 
-        pill.setOnClickListener(v -> YtmBridge.openFullPlayer(this));
+        pill.setOnClickListener(v -> openFullPlayerFromPlaylist());
         return pill;
     }
 
@@ -551,25 +559,51 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         return gd;
     }
 
+    @Override
+    public void onBackPressed() {
+        YtmBridge.clearReturnPlaylist();
+        super.onBackPressed();
+    }
+
+    private void openFullPlayerFromPlaylist() {
+        String title = currentResult != null ? currentResult.title : "";
+        String thumb = (currentResult != null && !currentResult.thumbUrl.isEmpty())
+                ? currentResult.thumbUrl
+                : currentInitialThumb;
+        YtmBridge.setReturnPlaylist(currentBrowseId, title, thumb);
+        YtmBridge.openFullPlayer(this);
+    }
+
+    private void applyPlaylistResult(YtmApiClient.YtmPlaylistResult res, String initialThumb) {
+        boolean ru = isRu();
+        progressBar.setVisibility(View.GONE);
+        currentResult = res;
+        headerTitle.setText(res.title);
+        String cover = !res.thumbUrl.isEmpty() ? res.thumbUrl : (initialThumb != null ? initialThumb : "");
+        if (!cover.isEmpty()) {
+            loadThumb(coverArtView, cover);
+        }
+        subtitleView.setText("YouTube Music • " + res.tracks.size() + (ru ? " треков" : " tracks"));
+        boolean hasTracks = !res.tracks.isEmpty();
+        playAllBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
+        importBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
+        adapter.setItems(res.tracks);
+    }
+
     private void loadPlaylist(String browseId, String initialThumb) {
         boolean ru = isRu();
+        YtmApiClient.YtmPlaylistResult cached = browseId != null ? PLAYLIST_CACHE.get(browseId) : null;
+        if (cached != null && !cached.tracks.isEmpty()) {
+            applyPlaylistResult(cached, initialThumb);
+            return;
+        }
         executor.execute(() -> {
             try {
                 YtmApiClient.YtmPlaylistResult res = YtmApiClient.fetchPlaylistOrAlbum(this, browseId);
-                mainHandler.post(() -> {
-                    progressBar.setVisibility(View.GONE);
-                    currentResult = res;
-                    headerTitle.setText(res.title);
-                    String cover = !res.thumbUrl.isEmpty() ? res.thumbUrl : (initialThumb != null ? initialThumb : "");
-                    if (!cover.isEmpty()) {
-                        loadThumb(coverArtView, cover);
-                    }
-                    subtitleView.setText("YouTube Music • " + res.tracks.size() + (ru ? " треков" : " tracks"));
-                    boolean hasTracks = !res.tracks.isEmpty();
-                    playAllBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
-                    importBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
-                    adapter.setItems(res.tracks);
-                });
+                if (browseId != null && !res.tracks.isEmpty()) {
+                    PLAYLIST_CACHE.put(browseId, res);
+                }
+                mainHandler.post(() -> applyPlaylistResult(res, initialThumb));
             } catch (Exception e) {
                 mainHandler.post(() -> {
                     progressBar.setVisibility(View.GONE);

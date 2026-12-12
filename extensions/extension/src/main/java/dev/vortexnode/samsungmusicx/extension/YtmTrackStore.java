@@ -5,6 +5,7 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
@@ -27,10 +28,14 @@ public final class YtmTrackStore {
     private static final int CP_ATTRS_DLNA_HTTP = 0x20004;
     private static final int LIST_TYPE_TRACK = 0x110001;
     private static final Pattern DURATION_PATTERN = Pattern.compile("^\\d{1,2}:\\d{2}(:\\d{2})?$");
+    private static final String PREFS_TRACKS = "samsungmusicx_ytm_tracks";
     private static final Set<Long> KNOWN_YTM_IDS = ConcurrentHashMap.newKeySet();
+    private static final Map<Long, String> TRACK_VIDEO_MAP = new ConcurrentHashMap<>();
+    private static final Map<Long, String> TRACK_THUMB_MAP = new ConcurrentHashMap<>();
 
     private static volatile String lastError = "";
     private static volatile boolean preloaded = false;
+    private static volatile Context storeAppContext;
 
     private static final class ExistingRow {
         final long id;
@@ -64,13 +69,69 @@ public final class YtmTrackStore {
         return false;
     }
 
+    public static String getVideoId(long trackId) {
+        if (trackId <= 0L) return "";
+        String v = TRACK_VIDEO_MAP.get(trackId);
+        if (v != null && !v.isEmpty()) return v;
+        if (!preloaded) {
+            Context app = storeAppContext != null ? storeAppContext : YtmStreamProxy.getAppContext();
+            if (app != null) preloadKnownIds(app);
+            v = TRACK_VIDEO_MAP.get(trackId);
+            if (v != null && !v.isEmpty()) return v;
+        }
+        Context ctx = storeAppContext != null ? storeAppContext : YtmStreamProxy.getAppContext();
+        if (ctx != null) {
+            v = ctx.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE).getString("v_" + trackId, "");
+            if (v != null && !v.isEmpty()) {
+                TRACK_VIDEO_MAP.put(trackId, v);
+                KNOWN_YTM_IDS.add(trackId);
+                return v;
+            }
+        }
+        return "";
+    }
+
+    public static String getThumbUrl(long trackId) {
+        if (trackId <= 0L) return "";
+        String t = TRACK_THUMB_MAP.get(trackId);
+        if (t != null && !t.isEmpty()) return t;
+        Context ctx = storeAppContext != null ? storeAppContext : YtmStreamProxy.getAppContext();
+        if (ctx != null) {
+            t = ctx.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE).getString("t_" + trackId, "");
+            if (t != null && !t.isEmpty()) {
+                TRACK_THUMB_MAP.put(trackId, t);
+                return t;
+            }
+        }
+        return "";
+    }
+
+    private static void rememberTrackMeta(Context ctx, long id, YtmApiClient.YtmItem item) {
+        if (id <= 0L || item == null) return;
+        KNOWN_YTM_IDS.add(id);
+        if (item.videoId != null && !item.videoId.isEmpty()) {
+            TRACK_VIDEO_MAP.put(id, item.videoId);
+        }
+        String thumb = upgradeThumbUrl(item.thumbUrl);
+        if (!thumb.isEmpty()) {
+            TRACK_THUMB_MAP.put(id, thumb);
+        }
+        if (ctx != null) {
+            SharedPreferences.Editor ed = ctx.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE).edit();
+            if (item.videoId != null && !item.videoId.isEmpty()) ed.putString("v_" + id, item.videoId);
+            if (!thumb.isEmpty()) ed.putString("t_" + id, thumb);
+            ed.apply();
+        }
+    }
+
     public static void preloadKnownIds(Context context) {
         if (context == null || preloaded) return;
         Context app = context.getApplicationContext();
+        storeAppContext = app;
         Uri queryAllUri = Uri.parse("content://" + app.getPackageName() + "/audio/media/all");
         try (Cursor c = app.getContentResolver().query(
                 queryAllUri,
-                new String[]{"_id"},
+                new String[]{"_id", "source_id"},
                 "cp_attrs=? AND source_id LIKE 'ytm:%'",
                 new String[]{String.valueOf(CP_ATTRS_DLNA_HTTP)},
                 null
@@ -78,8 +139,12 @@ public final class YtmTrackStore {
             if (c != null) {
                 while (c.moveToNext()) {
                     long id = c.getLong(0);
+                    String sid = c.getString(1);
                     if (id > 0L) {
                         KNOWN_YTM_IDS.add(id);
+                        if (sid != null && sid.startsWith("ytm:") && sid.length() > 4) {
+                            TRACK_VIDEO_MAP.put(id, sid.substring(4));
+                        }
                     }
                 }
             }
@@ -105,7 +170,10 @@ public final class YtmTrackStore {
         Uri dlnaArtUri = Uri.parse("content://" + app.getPackageName() + ".dlna/dlna_album_art");
         Map<String, ExistingRow> existing = loadExistingYtmRows(cr, queryAllUri);
         Map<Long, Integer> albumCounts = countAlbumIds(existing);
-        return ensureSingleTrack(cr, queryAllUri, insertUri, dlnaArtUri, existing, albumCounts, item, albumTitle);
+        storeAppContext = app;
+        long tid = ensureSingleTrack(cr, queryAllUri, insertUri, dlnaArtUri, existing, albumCounts, item, albumTitle);
+        rememberTrackMeta(app, tid, item);
+        return tid;
     }
 
     public static int playTracks(
@@ -120,6 +188,7 @@ public final class YtmTrackStore {
             return 0;
         }
         Context app = context.getApplicationContext();
+        storeAppContext = app;
         YtmStreamProxy.ensureStarted(app);
 
         ContentResolver cr = app.getContentResolver();
@@ -129,16 +198,37 @@ public final class YtmTrackStore {
         Map<String, ExistingRow> existing = loadExistingYtmRows(cr, queryAllUri);
         Map<Long, Integer> albumCounts = countAlbumIds(existing);
 
+        if (startIndex >= 0 && startIndex < items.size()) {
+            YtmApiClient.YtmItem target = items.get(startIndex);
+            if (target != null && target.videoId != null && !target.videoId.isEmpty()) {
+                final String targetVid = target.videoId;
+                new Thread(() -> YtmStreamProxy.preResolve(targetVid)).start();
+            }
+        }
+
         List<Long> ids = new ArrayList<>(items.size());
         int mappedStart = 0;
+        int windowStart = Math.max(0, startIndex - 25);
+        int windowEnd = Math.min(items.size(), startIndex + 75);
         for (int i = 0; i < items.size(); i++) {
             YtmApiClient.YtmItem item = items.get(i);
             if (item == null || item.videoId == null || item.videoId.isEmpty()) continue;
             if (i == startIndex) {
                 mappedStart = ids.size();
             }
-            long id = ensureSingleTrack(cr, queryAllUri, insertUri, dlnaArtUri, existing, albumCounts, item, albumTitle);
+            ExistingRow cached = existing.get("ytm:" + item.videoId);
+            long id;
+            if (i == startIndex) {
+                id = ensureSingleTrack(cr, queryAllUri, insertUri, dlnaArtUri, existing, albumCounts, item, albumTitle);
+            } else if (cached != null && cached.id > 0L) {
+                id = cached.id;
+            } else if (i >= windowStart && i < windowEnd) {
+                id = ensureSingleTrack(cr, queryAllUri, insertUri, dlnaArtUri, existing, albumCounts, item, albumTitle);
+            } else {
+                continue;
+            }
             if (id > 0L) {
+                rememberTrackMeta(app, id, item);
                 ids.add(id);
             }
         }
@@ -154,9 +244,9 @@ public final class YtmTrackStore {
 
         Bundle args = new Bundle();
         args.putInt("value_1", LIST_TYPE_TRACK);
-        args.putInt("value_2", mappedStart);
+        args.putInt("value_2", 0);
         args.putLongArray("value_3", arr);
-        args.putInt("value_4", 0);
+        args.putInt("value_4", mappedStart);
         args.putBoolean("value_5", true);
         args.putBundle("value_6", new Bundle());
         args.putLong("value_7", 0L);

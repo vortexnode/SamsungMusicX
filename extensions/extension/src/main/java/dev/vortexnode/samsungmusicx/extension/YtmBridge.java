@@ -1,22 +1,34 @@
 package dev.vortexnode.samsungmusicx.extension;
 
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.LruCache;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Toast;
 
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class YtmBridge {
 
@@ -27,6 +39,8 @@ public final class YtmBridge {
 
     private static final ThreadLocal<Boolean> TLS_IS_YTM = new ThreadLocal<>();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ExecutorService BG_EXEC = Executors.newCachedThreadPool();
+    private static final LruCache<String, Bitmap> ART_BITMAP_CACHE = new LruCache<>(64);
 
     public interface PlaybackListener {
         void onPlaybackChanged(String title, String artist, Bitmap art, boolean isPlaying);
@@ -38,6 +52,12 @@ public final class YtmBridge {
     private static volatile Bitmap currentArt = null;
     private static volatile boolean currentIsPlaying = false;
     private static volatile PlaybackListener playbackListener;
+
+    private static volatile long currentSessionTrackId = -1L;
+    private static volatile String returnBrowseId = "";
+    private static volatile String returnTitle = "";
+    private static volatile String returnThumb = "";
+    private static volatile boolean returnPending = false;
 
     private YtmBridge() {
     }
@@ -119,6 +139,54 @@ public final class YtmBridge {
         return trackId;
     }
 
+    public static String getTrackThumbUrl(long trackId) {
+        String url = YtmTrackStore.getThumbUrl(trackId);
+        return (url != null && !url.isEmpty()) ? url : null;
+    }
+
+    public static String resolveArtUrl(String fallbackUrl, long trackId) {
+        String url = YtmTrackStore.getThumbUrl(trackId);
+        return (url != null && !url.isEmpty()) ? url : fallbackUrl;
+    }
+
+    public static void markSessionTrackId(long trackId) {
+        currentSessionTrackId = trackId;
+    }
+
+    public static Bitmap resolveSessionArt(Bitmap fallback) {
+        long trackId = currentSessionTrackId;
+        if (trackId <= 0L) return fallback;
+        String url = YtmTrackStore.getThumbUrl(trackId);
+        if (url == null || url.isEmpty()) return fallback;
+        Bitmap cached = ART_BITMAP_CACHE.get(url);
+        if (cached != null && !cached.isRecycled()) {
+            return cached;
+        }
+        Bitmap downloaded = downloadBitmapSync(url);
+        if (downloaded != null) {
+            ART_BITMAP_CACHE.put(url, downloaded);
+            return downloaded;
+        }
+        return fallback;
+    }
+
+    private static Bitmap downloadBitmapSync(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.setInstanceFollowRedirects(true);
+            try (InputStream is = conn.getInputStream()) {
+                return BitmapFactory.decodeStream(is);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     public static boolean unhideIfMarkedYtm(boolean isDlna) {
         Boolean marked = TLS_IS_YTM.get();
         TLS_IS_YTM.remove();
@@ -190,6 +258,147 @@ public final class YtmBridge {
 
     public static boolean isPlaying() {
         return currentIsPlaying;
+    }
+
+    public static void setReturnPlaylist(String browseId, String title, String thumb) {
+        if (browseId == null || browseId.isEmpty()) {
+            returnPending = false;
+            return;
+        }
+        returnBrowseId = browseId;
+        returnTitle = title != null ? title : "";
+        returnThumb = thumb != null ? thumb : "";
+        returnPending = true;
+    }
+
+    public static void clearReturnPlaylist() {
+        returnPending = false;
+    }
+
+    public static void maybeReturnToPlaylist(Activity activity) {
+        if (!returnPending || activity == null || returnBrowseId.isEmpty()) {
+            return;
+        }
+        returnPending = false;
+        final String bId = returnBrowseId;
+        final String title = returnTitle;
+        final String thumb = returnThumb;
+        MAIN_HANDLER.postDelayed(() -> {
+            try {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                Intent intent = new Intent(activity, YtmPlaylistActivity.class);
+                intent.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, bId);
+                intent.putExtra(YtmPlaylistActivity.EXTRA_TITLE, title);
+                intent.putExtra(YtmPlaylistActivity.EXTRA_THUMB_URL, thumb);
+                activity.startActivity(intent);
+            } catch (Throwable ignored) {
+            }
+        }, 80L);
+    }
+
+    public static void onFavoriteAdded(long[] ids) {
+        handleFavoriteChange(ids, true);
+    }
+
+    public static void onFavoriteRemoved(long[] ids) {
+        handleFavoriteChange(ids, false);
+    }
+
+    private static void handleFavoriteChange(long[] ids, boolean like) {
+        if (ids == null || ids.length == 0) return;
+        final String videoId = YtmTrackStore.getVideoId(ids[0]);
+        if (videoId == null || videoId.isEmpty()) return;
+        final Context ctx = appContext;
+        if (ctx == null) return;
+        BG_EXEC.execute(() -> {
+            boolean ru = "ru".equalsIgnoreCase(Locale.getDefault().getLanguage());
+            try {
+                boolean ok = YtmApiClient.likeVideo(ctx, videoId, like ? "LIKE" : "INDIFFERENT");
+                String msg;
+                if (like) {
+                    msg = ok
+                            ? (ru ? "Лайк отправлен в YouTube Music" : "Liked on YouTube Music")
+                            : (ru ? "Не удалось поставить лайк в YT Music" : "Could not like on YT Music");
+                } else {
+                    msg = ok
+                            ? (ru ? "Оценка убрана из YouTube Music" : "Removed rating on YouTube Music")
+                            : (ru ? "Не удалось убрать оценку в YT Music" : "Could not remove rating on YT Music");
+                }
+                showShortToast(ctx, msg);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    public static boolean maybeHandleFullPlayerPlus(Activity activity, long[] ids) {
+        if (activity == null || ids == null || ids.length == 0) {
+            return false;
+        }
+        final String videoId = YtmTrackStore.getVideoId(ids[0]);
+        if (videoId == null || videoId.isEmpty()) {
+            return false;
+        }
+        final boolean ru = "ru".equalsIgnoreCase(Locale.getDefault().getLanguage());
+        boolean dark = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        final int dialogTheme = dark
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+
+        showShortToast(activity, ru ? "Загрузка плейлистов YouTube Music..." : "Loading YouTube Music playlists...");
+        BG_EXEC.execute(() -> {
+            List<YtmApiClient.YtmItem> playlists = new ArrayList<>();
+            try {
+                playlists = YtmApiClient.fetchMyPlaylists(activity);
+            } catch (Throwable ignored) {
+            }
+            final List<YtmApiClient.YtmItem> finalPlaylists = playlists;
+            MAIN_HANDLER.post(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                List<String> labels = new ArrayList<>();
+                for (YtmApiClient.YtmItem pl : finalPlaylists) {
+                    labels.add("YT Music: " + pl.title);
+                }
+                labels.add(ru ? "Локальные плейлисты Samsung Music..." : "Local Samsung Music playlists...");
+                new AlertDialog.Builder(activity, dialogTheme)
+                        .setTitle(ru ? "Добавить в плейлист" : "Add to playlist")
+                        .setItems(labels.toArray(new String[0]), (d, which) -> {
+                            if (which < finalPlaylists.size()) {
+                                YtmApiClient.YtmItem target = finalPlaylists.get(which);
+                                BG_EXEC.execute(() -> {
+                                    try {
+                                        boolean ok = YtmApiClient.addVideoToPlaylist(activity, target.browseId, videoId);
+                                        showShortToast(
+                                                activity,
+                                                ok
+                                                        ? (ru ? "Добавлено в " + target.title : "Added to " + target.title)
+                                                        : (ru ? "Не удалось добавить в плейлист YT Music" : "Could not add to YT Music playlist")
+                                        );
+                                    } catch (Throwable e) {
+                                        showShortToast(activity, (ru ? "Ошибка: " : "Error: ") + e.getMessage());
+                                    }
+                                });
+                            } else {
+                                launchLocalAddToPlaylist(activity, ids);
+                            }
+                        })
+                        .show();
+            });
+        });
+        return true;
+    }
+
+    private static void launchLocalAddToPlaylist(Activity activity, long[] ids) {
+        try {
+            Intent intent = new Intent();
+            intent.setClassName(
+                    activity.getPackageName(),
+                    "com.samsung.android.app.music.activity.AddToPlaylistActivity"
+            );
+            intent.putExtra("key_checked_ids", ids);
+            activity.startActivityForResult(intent, 0x7c0);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static void sendPlayerAction(Context context, String actionSuffix) {
@@ -339,6 +548,14 @@ public final class YtmBridge {
         if (ctx == null || msg == null || msg.isEmpty()) return;
         MAIN_HANDLER.post(() ->
                 Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+        );
+    }
+
+    private static void showShortToast(Context context, String msg) {
+        Context ctx = context != null ? context.getApplicationContext() : appContext;
+        if (ctx == null || msg == null || msg.isEmpty()) return;
+        MAIN_HANDLER.post(() ->
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
         );
     }
 }

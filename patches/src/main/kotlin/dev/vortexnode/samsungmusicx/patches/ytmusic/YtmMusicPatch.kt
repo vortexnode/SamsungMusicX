@@ -286,32 +286,101 @@ val ytMusicHomePatch = bytecodePatch(
             throw PatchException("Failed to hook session/i metadata=$metadataHooks state=$stateHooks")
         }
 
-        // 8. Route Full Player AlbumView art for YTM tracks to dlna_album_art
+        // 7b. Override MediaSession ALBUM_ART Bitmap for Lockscreen, Notification, and Mini-Player
+        var sessionMetaIdHooked = false
+        var sessionArtHooked = false
+        for (method in sessionClass.methods) {
+            val insns = method.instructions.toList()
+            for (i in insns.indices.reversed()) {
+                val insn = insns[i]
+                if (insn.opcode == Opcode.INVOKE_VIRTUAL) {
+                    val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                    if (ref.definingClass == "Landroid/support/v4/media/e;" &&
+                        ref.name == "a" &&
+                        ref.parameterTypes.size == 2 &&
+                        ref.parameterTypes[0].toString() == "Ljava/lang/String;" &&
+                        ref.parameterTypes[1].toString() == "Landroid/graphics/Bitmap;"
+                    ) {
+                        val five = insn as? FiveRegisterInstruction ?: continue
+                        val bmpReg = "v${five.registerE}"
+                        method.addInstructions(
+                            i,
+                            """
+                            invoke-static { $bmpReg }, $YTM_BRIDGE->resolveSessionArt(Landroid/graphics/Bitmap;)Landroid/graphics/Bitmap;
+                            move-result-object $bmpReg
+                            """.trimIndent(),
+                        )
+                        sessionArtHooked = true
+                    } else if (ref.definingClass == "Lcom/samsung/android/app/music/repository/model/player/music/Music;" &&
+                        ref.name == "getMediaId" &&
+                        i + 1 < insns.size &&
+                        insns[i + 1].opcode == Opcode.MOVE_RESULT_WIDE
+                    ) {
+                        val regA = (insns[i + 1] as OneRegisterInstruction).registerA
+                        val regB = regA + 1
+                        method.addInstructions(
+                            i + 2,
+                            """
+                            invoke-static { v$regA, v$regB }, $YTM_BRIDGE->markSessionTrackId(J)V
+                            """.trimIndent(),
+                        )
+                        sessionMetaIdHooked = true
+                    }
+                }
+            }
+        }
+        if (!sessionMetaIdHooked || !sessionArtHooked) {
+            throw PatchException("Failed to hook session/i artwork (id=$sessionMetaIdHooked, art=$sessionArtHooked)")
+        }
+
+        // 8. Return direct YouTube thumbnail URL in imageloader/a.d(IJJ)String (powers TintInfo gradient & loaders)
+        val imageLoaderUtilClass = mutableClassDefBy("Lcom/samsung/android/app/musiclibrary/ui/imageloader/a;")
+        val getArtUrlMethod = imageLoaderUtilClass.methods.firstOrNull { method ->
+            method.name == "d" &&
+                method.parameterTypes.size == 3 &&
+                method.parameterTypes[0].toString() == "I" &&
+                method.parameterTypes[1].toString() == "J" &&
+                method.parameterTypes[2].toString() == "J" &&
+                method.returnType == "Ljava/lang/String;"
+        } ?: throw PatchException("Could not find imageloader/a.d(IJJ)String")
+        getArtUrlMethod.addInstructions(
+            0,
+            """
+            invoke-static { p3, p4 }, $YTM_BRIDGE->getTrackThumbUrl(J)Ljava/lang/String;
+            move-result-object v0
+            if-eqz v0, :cond_ytm_art_url_skip
+            return-object v0
+            :cond_ytm_art_url_skip
+            nop
+            """.trimIndent(),
+        )
+
+        // 9. Load direct YouTube thumbnail URL in Full Player AlbumView (c.d0 -> c.h0)
         val albumViewClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/v3/fullplayer/albumview/k;")
         var albumArtHooked = false
         for (method in albumViewClass.methods) {
             val insns = method.instructions.toList()
             for (i in insns.indices.reversed()) {
                 val insn = insns[i]
-                if (insn.opcode != Opcode.SGET_OBJECT) continue
-                val fieldRef = (insn as? ReferenceInstruction)?.reference as? FieldReference ?: continue
-                if (fieldRef.definingClass != "Lcom/samsung/android/app/musiclibrary/ui/imageloader/a;" ||
-                    fieldRef.name != "c"
+                if (insn.opcode != Opcode.INVOKE_STATIC) continue
+                val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (ref.definingClass != "Lcom/samsung/android/app/music/repository/player/streaming/c;" ||
+                    ref.name != "d0"
                 ) {
                     continue
                 }
-                val uriReg = "v${(insn as OneRegisterInstruction).registerA}"
-                if (i + 1 >= insns.size) continue
-                val next = insns[i + 1]
-                val nextRef = (next as? ReferenceInstruction)?.reference as? MethodReference ?: continue
-                if (nextRef.name != "d0") continue
+                if (i + 1 >= insns.size || insns[i + 1].opcode != Opcode.MOVE_RESULT_OBJECT) continue
+                val builderReg = "v${(insns[i + 1] as OneRegisterInstruction).registerA}"
                 method.addInstructions(
-                    i + 1,
+                    i + 2,
                     """
-                    invoke-static { $uriReg, v2, v3 }, $YTM_BRIDGE->resolveArtBaseUri(Landroid/net/Uri;J)Landroid/net/Uri;
-                    move-result-object $uriReg
-                    invoke-static { v2, v3, v6, v7 }, $YTM_BRIDGE->resolveArtId(JJ)J
-                    move-result-wide v2
+                    invoke-static { v2, v3 }, $YTM_BRIDGE->getTrackThumbUrl(J)Ljava/lang/String;
+                    move-result-object v4
+                    if-eqz v4, :cond_ytm_album_skip
+                    invoke-static { $builderReg, v4 }, Lcom/samsung/android/app/music/repository/player/streaming/c;->h0(Lcom/bumptech/glide/n;Ljava/lang/String;)Lcom/bumptech/glide/n;
+                    move-result-object $builderReg
+                    :cond_ytm_album_skip
+                    nop
                     """.trimIndent(),
                 )
                 albumArtHooked = true
@@ -323,45 +392,129 @@ val ytMusicHomePatch = bytecodePatch(
             throw PatchException("Failed to hook Full Player AlbumView art loader")
         }
 
-        // 9. Use CONFLICT_REPLACE (5) when inserting into dlna_album_art so artwork updates cleanly
-        val dlnaProviderClass = mutableClassDefBy("Lcom/samsung/android/app/music/provider/DlnaProvider;")
-        var dlnaInsertHooked = false
-        for (method in dlnaProviderClass.methods) {
+        // 10. Load direct YouTube thumbnail URL in Mini-Player (player/miniplayer/h)
+        val miniPlayerArtClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/miniplayer/h;")
+        var miniArtHooked = false
+        for (method in miniPlayerArtClass.methods) {
             val insns = method.instructions.toList()
-            for (i in insns.indices) {
+            for (i in insns.indices.reversed()) {
                 val insn = insns[i]
-                if (insn.opcode != Opcode.CONST_STRING) continue
-                val str = ((insn as? Instruction21c)?.reference as? StringReference)?.string ?: continue
-                if (str != "dlna_album_art") continue
-                if (i + 1 >= insns.size) continue
-                val next = insns[i + 1]
-                if (next.opcode != Opcode.INVOKE_VIRTUAL) continue
-                val mRef = (next as? ReferenceInstruction)?.reference as? MethodReference ?: continue
-                if (mRef.definingClass != "Landroid/database/sqlite/SQLiteDatabase;" || mRef.name != "insert") continue
-                val five = next as? FiveRegisterInstruction ?: continue
-                val dbReg = "v${five.registerC}"
-                val tblReg = "v${five.registerD}"
-                val nullColReg = "v${five.registerE}"
-                val cvReg = "v${five.registerF}"
-                method.replaceInstruction(
-                    i + 1,
+                if (insn.opcode != Opcode.INVOKE_STATIC) continue
+                val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (ref.definingClass != "Lcom/samsung/android/app/music/repository/player/streaming/c;" ||
+                    ref.name != "h0"
+                ) {
+                    continue
+                }
+                val five = insn as? FiveRegisterInstruction ?: continue
+                val urlReg = "v${five.registerD}"
+                method.addInstructions(
+                    i,
                     """
-                    invoke-virtual { $dbReg, $tblReg, $nullColReg, $cvReg, v0 }, Landroid/database/sqlite/SQLiteDatabase;->insertWithOnConflict(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;I)J
+                    invoke-static { $urlReg, v4, v5 }, $YTM_BRIDGE->resolveArtUrl(Ljava/lang/String;J)Ljava/lang/String;
+                    move-result-object $urlReg
                     """.trimIndent(),
                 )
+                miniArtHooked = true
+                break
+            }
+            if (miniArtHooked) break
+        }
+        if (!miniArtHooked) {
+            throw PatchException("Failed to hook Mini-Player art loader")
+        }
+
+        // 11. Return to active YtmPlaylistActivity when minimizing Full Player
+        val mainActivityBaseClass = mutableClassDefBy("Lcom/samsung/android/app/music/activity/j;")
+        val toMiniPlayerMethod = mainActivityBaseClass.methods.firstOrNull { method ->
+            method.name == "toMiniPlayer" &&
+                method.parameterTypes.size == 1 &&
+                method.parameterTypes[0].toString() == "Z"
+        } ?: throw PatchException("Could not find activity/j.toMiniPlayer(Z)")
+        toMiniPlayerMethod.addInstructions(
+            0,
+            """
+            invoke-static { p0 }, $YTM_BRIDGE->maybeReturnToPlaylist(Landroid/app/Activity;)V
+            """.trimIndent(),
+        )
+
+        // 12. Mirror Full Player Heart button taps to YouTube Music Like/Unlike
+        val favActionClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/v3/b;")
+        var favAddHooked = false
+        var favDelHooked = false
+        for (method in favActionClass.methods) {
+            val insns = method.instructions.toList()
+            for (i in insns.indices.reversed()) {
+                val insn = insns[i]
+                if (insn.opcode != Opcode.INVOKE_VIRTUAL) continue
+                val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (ref.definingClass != "Lcom/samsung/android/app/music/list/favorite/FavoriteTrackManager;") continue
+                val five = insn as? FiveRegisterInstruction ?: continue
+                val idsReg = "v${five.registerD}"
+                if (ref.name == "addAsync") {
+                    method.addInstructions(
+                        i,
+                        """
+                        invoke-static { $idsReg }, $YTM_BRIDGE->onFavoriteAdded([J)V
+                        """.trimIndent(),
+                    )
+                    favAddHooked = true
+                } else if (ref.name == "deleteAsync") {
+                    method.addInstructions(
+                        i,
+                        """
+                        invoke-static { $idsReg }, $YTM_BRIDGE->onFavoriteRemoved([J)V
+                        """.trimIndent(),
+                    )
+                    favDelHooked = true
+                }
+            }
+        }
+        if (!favAddHooked || !favDelHooked) {
+            throw PatchException("Failed to hook Full Player Heart action (add=$favAddHooked, del=$favDelHooked)")
+        }
+
+        // 13. Intercept Full Player Plus (+) button to show YouTube Music playlists + local option
+        val plusActionClass = mutableClassDefBy("Lcom/samsung/android/app/music/melon/list/trackdetail/Q;")
+        var plusHooked = false
+        for (method in plusActionClass.methods) {
+            val insns = method.instructions.toList()
+            for (i in insns.indices.reversed()) {
+                val insn = insns[i]
+                if (insn.opcode != Opcode.INVOKE_STATIC) continue
+                val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (ref.definingClass != "Lcom/google/firebase/a;" ||
+                    ref.name != "J" ||
+                    ref.parameterTypes.size != 3
+                ) {
+                    continue
+                }
+                val five = insn as? FiveRegisterInstruction ?: continue
+                val actReg = "v${five.registerC}"
+                val idsReg = "v${five.registerD}"
+                val bundleReg = "v${five.registerE}"
                 method.addInstructions(
                     i + 1,
                     """
-                    const/4 v0, 0x5
+                    :cond_ytm_plus_done
+                    nop
                     """.trimIndent(),
                 )
-                dlnaInsertHooked = true
+                method.addInstructions(
+                    i,
+                    """
+                    invoke-static { $actReg, $idsReg }, $YTM_BRIDGE->maybeHandleFullPlayerPlus(Landroid/app/Activity;[J)Z
+                    move-result $bundleReg
+                    if-nez $bundleReg, :cond_ytm_plus_done
+                    """.trimIndent(),
+                )
+                plusHooked = true
                 break
             }
-            if (dlnaInsertHooked) break
+            if (plusHooked) break
         }
-        if (!dlnaInsertHooked) {
-            throw PatchException("Failed to hook DlnaProvider.insert for dlna_album_art")
+        if (!plusHooked) {
+            throw PatchException("Failed to hook Full Player Plus (+) action")
         }
     }
 }
