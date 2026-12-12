@@ -2,25 +2,34 @@ package dev.vortexnode.samsungmusicx.extension;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.BaseAdapter;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -31,16 +40,23 @@ public final class YtmPlaylistActivity extends Activity {
 
     public static final String EXTRA_BROWSE_ID = "browse_id";
     public static final String EXTRA_TITLE = "title";
+    public static final String EXTRA_THUMB_URL = "thumb_url";
+
+    private static final ExecutorService IMG_EXEC = Executors.newFixedThreadPool(4);
+    private static final LruCache<String, Bitmap> THUMB_CACHE = new LruCache<>(150);
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    private ImageView coverArtView;
     private TextView headerTitle;
     private TextView subtitleView;
     private ProgressBar progressBar;
-    private LinearLayout listContainer;
     private TextView playAllBtn;
     private TextView importBtn;
+    private View sheetCap;
+    private ListView listView;
+    private TrackAdapter adapter;
     private YtmApiClient.YtmPlaylistResult currentResult;
 
     @Override
@@ -49,6 +65,7 @@ public final class YtmPlaylistActivity extends Activity {
         boolean ru = isRu();
         String browseId = getIntent().getStringExtra(EXTRA_BROWSE_ID);
         String initialTitle = getIntent().getStringExtra(EXTRA_TITLE);
+        String initialThumb = getIntent().getStringExtra(EXTRA_THUMB_URL);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -57,84 +74,51 @@ public final class YtmPlaylistActivity extends Activity {
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.parseColor("#17171A"));
-        topBar.setPadding(dp(14), dp(12), dp(14), dp(12));
+        topBar.setBackgroundColor(Color.parseColor("#010101"));
+        topBar.setPadding(dp(14), dp(10), dp(14), dp(6));
 
         TextView backBtn = new TextView(this);
         backBtn.setText("\u2190");
         backBtn.setTextColor(Color.WHITE);
-        backBtn.setTextSize(19f);
-        backBtn.setPadding(dp(2), dp(4), dp(12), dp(4));
+        backBtn.setTextSize(22f);
+        backBtn.setPadding(dp(4), dp(4), dp(16), dp(4));
         backBtn.setOnClickListener(v -> finish());
         topBar.addView(backBtn);
-
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        headerTitle = new TextView(this);
-        headerTitle.setText(initialTitle != null && !initialTitle.isEmpty() ? initialTitle : "YouTube Music");
-        headerTitle.setTextColor(Color.WHITE);
-        headerTitle.setTextSize(17f);
-        headerTitle.setTypeface(null, Typeface.BOLD);
-        headerTitle.setMaxLines(1);
-        headerTitle.setEllipsize(TextUtils.TruncateAt.END);
-        titleCol.addView(headerTitle);
-
-        subtitleView = new TextView(this);
-        subtitleView.setText(ru ? "Загрузка треков..." : "Loading tracks...");
-        subtitleView.setTextColor(Color.parseColor("#A5A5AE"));
-        subtitleView.setTextSize(12f);
-        titleCol.addView(subtitleView);
-
-        topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        playAllBtn = makePill(ru ? "Слушать" : "Play", Color.parseColor("#FF0033"));
-        playAllBtn.setVisibility(View.GONE);
-        playAllBtn.setOnClickListener(v -> playFromIndex(0));
-        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        playLp.rightMargin = dp(8);
-        topBar.addView(playAllBtn, playLp);
-
-        importBtn = makePill(ru ? "В библиотеку" : "Import", Color.parseColor("#2A2A32"));
-        importBtn.setVisibility(View.GONE);
-        importBtn.setOnClickListener(v -> importIntoSamsungMusic());
-        topBar.addView(importBtn);
 
         root.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        progressBar = new ProgressBar(this);
-        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        pbLp.gravity = Gravity.CENTER_HORIZONTAL;
-        pbLp.topMargin = dp(24);
-        root.addView(progressBar, pbLp);
+        listView = new ListView(this);
+        listView.setBackgroundColor(Color.parseColor("#17171A"));
+        listView.setDivider(new ColorDrawable(Color.parseColor("#26262C")));
+        listView.setDividerHeight(1);
+        listView.setVerticalScrollBarEnabled(false);
 
-        ScrollView scroll = new ScrollView(this);
-        listContainer = new LinearLayout(this);
-        listContainer.setOrientation(LinearLayout.VERTICAL);
-        listContainer.setPadding(dp(12), dp(8), dp(12), dp(24));
-        scroll.addView(listContainer, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        root.addView(scroll, new LinearLayout.LayoutParams(
+        LinearLayout headerView = buildHeaderView(ru, initialTitle, initialThumb);
+        listView.addHeaderView(headerView, null, false);
+
+        adapter = new TrackAdapter();
+        listView.setAdapter(adapter);
+        listView.setOnItemClickListener((parent, view, position, id) -> {
+            int trackIndex = position - listView.getHeaderViewsCount();
+            if (trackIndex >= 0) {
+                playFromIndex(trackIndex);
+            }
+        });
+
+        root.addView(listView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
         ));
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
-            int top = 0;
-            int bottom = 0;
-            int left = 0;
-            int right = 0;
+            int top;
+            int bottom;
+            int left;
+            int right;
             if (Build.VERSION.SDK_INT >= 30) {
                 Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
                 top = sys.top;
@@ -152,7 +136,114 @@ public final class YtmPlaylistActivity extends Activity {
         });
 
         setContentView(root);
-        loadPlaylist(browseId);
+        loadPlaylist(browseId, initialThumb);
+    }
+
+    private LinearLayout buildHeaderView(boolean ru, String initialTitle, String initialThumb) {
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setGravity(Gravity.CENTER_HORIZONTAL);
+        header.setBackgroundColor(Color.parseColor("#010101"));
+
+        coverArtView = new ImageView(this);
+        coverArtView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        coverArtView.setBackground(roundedRect(Color.parseColor("#1D1D22"), dp(16)));
+        coverArtView.setClipToOutline(true);
+        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(148), dp(148));
+        coverLp.topMargin = dp(4);
+        coverLp.bottomMargin = dp(14);
+        header.addView(coverArtView, coverLp);
+        if (initialThumb != null && !initialThumb.isEmpty()) {
+            loadThumb(coverArtView, initialThumb);
+        }
+
+        headerTitle = new TextView(this);
+        headerTitle.setText(initialTitle != null && !initialTitle.isEmpty() ? initialTitle : "YouTube Music");
+        headerTitle.setTextColor(Color.WHITE);
+        headerTitle.setTextSize(20f);
+        headerTitle.setTypeface(null, Typeface.BOLD);
+        headerTitle.setGravity(Gravity.CENTER_HORIZONTAL);
+        headerTitle.setMaxLines(2);
+        headerTitle.setEllipsize(TextUtils.TruncateAt.END);
+        headerTitle.setPadding(dp(24), 0, dp(24), 0);
+        header.addView(headerTitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        LinearLayout badgeRow = new LinearLayout(this);
+        badgeRow.setOrientation(LinearLayout.HORIZONTAL);
+        badgeRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        brLp.topMargin = dp(6);
+        brLp.bottomMargin = dp(14);
+
+        TextView icon = new TextView(this);
+        icon.setText("\u25B6");
+        icon.setTextColor(Color.WHITE);
+        icon.setTextSize(9f);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(roundedRect(Color.parseColor("#FF0033"), dp(9)));
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        icLp.rightMargin = dp(6);
+        badgeRow.addView(icon, icLp);
+
+        subtitleView = new TextView(this);
+        subtitleView.setText(ru ? "YouTube Music • Загрузка..." : "YouTube Music • Loading...");
+        subtitleView.setTextColor(Color.parseColor("#D0D0D6"));
+        subtitleView.setTextSize(13f);
+        subtitleView.setTypeface(null, Typeface.BOLD);
+        badgeRow.addView(subtitleView);
+        header.addView(badgeRow, brLp);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        actLp.bottomMargin = dp(18);
+
+        playAllBtn = makePill(ru ? "Слушать" : "Play", Color.parseColor("#FF0033"));
+        playAllBtn.setVisibility(View.GONE);
+        playAllBtn.setOnClickListener(v -> playFromIndex(0));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        playLp.rightMargin = dp(10);
+        actions.addView(playAllBtn, playLp);
+
+        importBtn = makePill(ru ? "В библиотеку" : "Import", Color.parseColor("#242429"));
+        importBtn.setVisibility(View.GONE);
+        importBtn.setOnClickListener(v -> importIntoSamsungMusic());
+        actions.addView(importBtn);
+        header.addView(actions, actLp);
+
+        progressBar = new ProgressBar(this);
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        pbLp.bottomMargin = dp(16);
+        header.addView(progressBar, pbLp);
+
+        sheetCap = new View(this);
+        GradientDrawable capBg = new GradientDrawable();
+        capBg.setColor(Color.parseColor("#17171A"));
+        float r = dp(24);
+        capBg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        sheetCap.setBackground(capBg);
+        header.addView(sheetCap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(14)
+        ));
+
+        return header;
     }
 
     @Override
@@ -169,17 +260,21 @@ public final class YtmPlaylistActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(label);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(12f);
+        tv.setTextSize(13f);
         tv.setTypeface(null, Typeface.BOLD);
-        tv.setPadding(dp(12), dp(7), dp(12), dp(7));
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(bgColor);
-        gd.setCornerRadius(dp(16));
-        tv.setBackground(gd);
+        tv.setPadding(dp(18), dp(9), dp(18), dp(9));
+        tv.setBackground(roundedRect(bgColor, dp(20)));
         return tv;
     }
 
-    private void loadPlaylist(String browseId) {
+    private GradientDrawable roundedRect(int color, int radiusPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(color);
+        gd.setCornerRadius(radiusPx);
+        return gd;
+    }
+
+    private void loadPlaylist(String browseId, String initialThumb) {
         boolean ru = isRu();
         executor.execute(() -> {
             try {
@@ -188,11 +283,15 @@ public final class YtmPlaylistActivity extends Activity {
                     progressBar.setVisibility(View.GONE);
                     currentResult = res;
                     headerTitle.setText(res.title);
-                    subtitleView.setText((ru ? "Треков: " : "Tracks: ") + res.tracks.size());
+                    String cover = !res.thumbUrl.isEmpty() ? res.thumbUrl : (initialThumb != null ? initialThumb : "");
+                    if (!cover.isEmpty()) {
+                        loadThumb(coverArtView, cover);
+                    }
+                    subtitleView.setText("YouTube Music • " + res.tracks.size() + (ru ? " треков" : " tracks"));
                     boolean hasTracks = !res.tracks.isEmpty();
                     playAllBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
                     importBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
-                    renderTracks(res.tracks);
+                    adapter.setItems(res.tracks);
                 });
             } catch (Exception e) {
                 mainHandler.post(() -> {
@@ -201,48 +300,6 @@ public final class YtmPlaylistActivity extends Activity {
                 });
             }
         });
-    }
-
-    private void renderTracks(List<YtmApiClient.YtmItem> tracks) {
-        listContainer.removeAllViews();
-        for (int i = 0; i < tracks.size(); i++) {
-            final int idx = i;
-            YtmApiClient.YtmItem item = tracks.get(i);
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(Color.parseColor("#141418"));
-            bg.setCornerRadius(dp(12));
-            row.setBackground(bg);
-            row.setPadding(dp(14), dp(10), dp(14), dp(10));
-
-            TextView t = new TextView(this);
-            t.setText((i + 1) + ". " + item.title);
-            t.setTextColor(Color.WHITE);
-            t.setTextSize(14f);
-            t.setMaxLines(1);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            row.addView(t);
-
-            if (!item.subtitle.isEmpty()) {
-                TextView sub = new TextView(this);
-                sub.setText(item.subtitle);
-                sub.setTextColor(Color.parseColor("#9A9AA3"));
-                sub.setTextSize(12f);
-                sub.setMaxLines(1);
-                sub.setEllipsize(TextUtils.TruncateAt.END);
-                row.addView(sub);
-            }
-
-            row.setOnClickListener(v -> playFromIndex(idx));
-
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            lp.bottomMargin = dp(8);
-            listContainer.addView(row, lp);
-        }
     }
 
     private void playFromIndex(int index) {
@@ -303,6 +360,139 @@ public final class YtmPlaylistActivity extends Activity {
                     .setPositiveButton(android.R.string.ok, null)
                     .show());
         });
+    }
+
+    private void loadThumb(ImageView img, String url) {
+        img.setTag(url);
+        if (url == null || url.isEmpty()) {
+            img.setImageDrawable(null);
+            return;
+        }
+        Bitmap cached = THUMB_CACHE.get(url);
+        if (cached != null) {
+            img.setImageBitmap(cached);
+            return;
+        }
+        img.setImageDrawable(null);
+        IMG_EXEC.execute(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                try (InputStream is = conn.getInputStream()) {
+                    Bitmap bmp = BitmapFactory.decodeStream(is);
+                    if (bmp != null) {
+                        THUMB_CACHE.put(url, bmp);
+                        mainHandler.post(() -> {
+                            if (url.equals(img.getTag())) {
+                                img.setImageBitmap(bmp);
+                            }
+                        });
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private final class TrackAdapter extends BaseAdapter {
+        private final List<YtmApiClient.YtmItem> items = new ArrayList<>();
+
+        void setItems(List<YtmApiClient.YtmItem> newItems) {
+            items.clear();
+            if (newItems != null) {
+                items.addAll(newItems);
+            }
+            notifyDataSetChanged();
+        }
+
+        @Override
+        public int getCount() {
+            return items.size();
+        }
+
+        @Override
+        public YtmApiClient.YtmItem getItem(int position) {
+            return items.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            ViewHolder holder;
+            if (convertView == null) {
+                LinearLayout row = new LinearLayout(YtmPlaylistActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackgroundColor(Color.parseColor("#17171A"));
+                row.setPadding(dp(16), dp(10), dp(16), dp(10));
+
+                ImageView thumb = new ImageView(YtmPlaylistActivity.this);
+                thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                thumb.setBackground(roundedRect(Color.parseColor("#242429"), dp(8)));
+                thumb.setClipToOutline(true);
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(48), dp(48));
+                tLp.rightMargin = dp(12);
+                row.addView(thumb, tLp);
+
+                LinearLayout col = new LinearLayout(YtmPlaylistActivity.this);
+                col.setOrientation(LinearLayout.VERTICAL);
+
+                TextView title = new TextView(YtmPlaylistActivity.this);
+                title.setTextColor(Color.WHITE);
+                title.setTextSize(15f);
+                title.setMaxLines(1);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                col.addView(title);
+
+                TextView sub = new TextView(YtmPlaylistActivity.this);
+                sub.setTextColor(Color.parseColor("#9A9AA3"));
+                sub.setTextSize(12.5f);
+                sub.setMaxLines(1);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                subLp.topMargin = dp(2);
+                col.addView(sub, subLp);
+
+                row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                holder = new ViewHolder(thumb, title, sub);
+                row.setTag(holder);
+                convertView = row;
+            } else {
+                holder = (ViewHolder) convertView.getTag();
+            }
+
+            YtmApiClient.YtmItem item = items.get(position);
+            holder.title.setText((position + 1) + ". " + item.title);
+            if (!item.subtitle.isEmpty()) {
+                holder.sub.setVisibility(View.VISIBLE);
+                holder.sub.setText(item.subtitle);
+            } else {
+                holder.sub.setVisibility(View.GONE);
+            }
+            loadThumb(holder.thumb, item.thumbUrl);
+            return convertView;
+        }
+    }
+
+    private static final class ViewHolder {
+        final ImageView thumb;
+        final TextView title;
+        final TextView sub;
+
+        ViewHolder(ImageView thumb, TextView title, TextView sub) {
+            this.thumb = thumb;
+            this.title = title;
+            this.sub = sub;
+        }
     }
 
     private int dp(int v) {

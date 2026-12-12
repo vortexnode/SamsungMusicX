@@ -12,7 +12,9 @@ import android.os.Bundle;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public final class YtmTrackStore {
 
@@ -37,7 +39,12 @@ public final class YtmTrackStore {
         Context app = context.getApplicationContext();
         YtmStreamProxy.ensureStarted(app);
 
-        List<Long> ids = new ArrayList<>();
+        ContentResolver cr = app.getContentResolver();
+        Uri queryAllUri = Uri.parse("content://" + app.getPackageName() + "/audio/media/all");
+        Uri insertUri = Uri.parse("content://" + app.getPackageName() + "/audio/media");
+        Map<String, Long> existingIds = loadExistingYtmIds(cr, queryAllUri);
+
+        List<Long> ids = new ArrayList<>(items.size());
         int mappedStart = 0;
         for (int i = 0; i < items.size(); i++) {
             YtmApiClient.YtmItem item = items.get(i);
@@ -45,8 +52,13 @@ public final class YtmTrackStore {
             if (i == startIndex) {
                 mappedStart = ids.size();
             }
-            long id = upsertTrack(app, item, albumTitle);
+            String sourceId = "ytm:" + item.videoId;
+            Long cachedId = existingIds.get(sourceId);
+            long id = (cachedId != null && cachedId > 0)
+                    ? cachedId
+                    : insertTrack(cr, insertUri, item, albumTitle);
             if (id > 0) {
+                existingIds.put(sourceId, id);
                 ids.add(id);
             }
         }
@@ -79,28 +91,37 @@ public final class YtmTrackStore {
         return arr.length;
     }
 
-    private static long upsertTrack(Context context, YtmApiClient.YtmItem item, String albumTitle) {
-        ContentResolver cr = context.getContentResolver();
-        Uri mediaUri = Uri.parse("content://" + context.getPackageName() + "/audio/media");
-        String sourceId = "ytm:" + item.videoId;
-        String dataUri = "ytm://" + item.videoId;
-
+    private static Map<String, Long> loadExistingYtmIds(ContentResolver cr, Uri queryAllUri) {
+        Map<String, Long> map = new HashMap<>();
         try (Cursor c = cr.query(
-                mediaUri,
-                new String[]{"_id"},
-                "source_id=? AND cp_attrs=?",
-                new String[]{sourceId, String.valueOf(CP_ATTRS_DLNA_HTTP)},
+                queryAllUri,
+                new String[]{"_id", "source_id"},
+                "cp_attrs=? AND source_id LIKE 'ytm:%'",
+                new String[]{String.valueOf(CP_ATTRS_DLNA_HTTP)},
                 null
         )) {
-            if (c != null && c.moveToFirst()) {
-                long existingId = c.getLong(0);
-                if (existingId > 0) {
-                    return existingId;
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String sid = c.getString(1);
+                    if (id > 0 && sid != null && !sid.isEmpty()) {
+                        map.put(sid, id);
+                    }
                 }
             }
         } catch (Throwable ignored) {
         }
+        return map;
+    }
 
+    private static long insertTrack(
+            ContentResolver cr,
+            Uri insertUri,
+            YtmApiClient.YtmItem item,
+            String albumTitle
+    ) {
+        String sourceId = "ytm:" + item.videoId;
+        String dataUri = "ytm://" + item.videoId;
         String title = (item.title == null || item.title.isEmpty()) ? item.videoId : item.title;
         String artist = extractArtist(item.subtitle);
         String album = (albumTitle == null || albumTitle.isEmpty()) ? "YouTube Music" : albumTitle;
@@ -116,12 +137,9 @@ public final class YtmTrackStore {
         cv.put("mime_type", "audio/mp4");
         cv.put("is_music", 1);
         cv.put("duration", 0L);
-        cv.put("album_id", 0L);
-        cv.put("artist_id", 0L);
-        cv.put("virtual_state", 0);
 
         try {
-            Uri inserted = cr.insert(mediaUri, cv);
+            Uri inserted = cr.insert(insertUri, cv);
             if (inserted != null) {
                 return ContentUris.parseId(inserted);
             }

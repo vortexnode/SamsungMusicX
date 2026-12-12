@@ -377,6 +377,7 @@ public final class YtmHomeView {
             Intent i = new Intent(context, YtmPlaylistActivity.class);
             i.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, target);
             i.putExtra(YtmPlaylistActivity.EXTRA_TITLE, item.title);
+            i.putExtra(YtmPlaylistActivity.EXTRA_THUMB_URL, item.thumbUrl);
             context.startActivity(i);
             return;
         }

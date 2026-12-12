@@ -14,8 +14,10 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public final class YtmApiClient {
 
@@ -75,10 +77,12 @@ public final class YtmApiClient {
 
     public static final class YtmPlaylistResult {
         public final String title;
+        public final String thumbUrl;
         public final List<YtmItem> tracks;
 
-        public YtmPlaylistResult(String title, List<YtmItem> tracks) {
+        public YtmPlaylistResult(String title, String thumbUrl, List<YtmItem> tracks) {
             this.title = title;
+            this.thumbUrl = thumbUrl == null ? "" : thumbUrl;
             this.tracks = tracks;
         }
     }
@@ -87,7 +91,7 @@ public final class YtmApiClient {
     }
 
     public static YtmHomeFeed fetchHome(Context context, String chipParams) throws IOException {
-        JSONObject root = postBrowse(context, "FEmusic_home", chipParams);
+        JSONObject root = postBrowse(context, "FEmusic_home", chipParams, null);
         YtmHomeFeed feed = new YtmHomeFeed();
         if (root == null) return feed;
 
@@ -121,7 +125,7 @@ public final class YtmApiClient {
 
     public static List<YtmItem> fetchMyPlaylists(Context context) throws IOException {
         List<YtmItem> out = new ArrayList<>();
-        JSONObject root = postBrowse(context, "FEmusic_liked_playlists", null);
+        JSONObject root = postBrowse(context, "FEmusic_liked_playlists", null, null);
         if (root == null) return out;
 
         JSONObject sectionList = findSectionListRenderer(root);
@@ -131,7 +135,7 @@ public final class YtmApiClient {
         parseSections(sectionList.optJSONArray("contents"), sections);
         for (YtmSection sec : sections) {
             for (YtmItem item : sec.items) {
-                if (!item.title.isEmpty()) {
+                if (!item.title.isEmpty() && (!item.browseId.isEmpty() || !item.playlistId.isEmpty() || !item.videoId.isEmpty())) {
                     out.add(item);
                 }
             }
@@ -142,17 +146,36 @@ public final class YtmApiClient {
     public static YtmPlaylistResult fetchPlaylistOrAlbum(Context context, String browseIdOrUrl) throws IOException {
         String browseId = resolveBrowseId(browseIdOrUrl);
         if (browseId.isEmpty()) {
-            return new YtmPlaylistResult("YouTube Music", new ArrayList<>());
+            return new YtmPlaylistResult("YouTube Music", "", new ArrayList<>());
         }
-        JSONObject root = postBrowse(context, browseId, null);
+        JSONObject root = postBrowse(context, browseId, null, null);
         if (root == null) {
-            return new YtmPlaylistResult("YouTube Music", new ArrayList<>());
+            return new YtmPlaylistResult("YouTube Music", "", new ArrayList<>());
         }
 
         String title = extractPlaylistTitle(root);
+        String thumbUrl = extractPlaylistThumb(root);
         List<YtmItem> tracks = new ArrayList<>();
         collectTracksRecursive(root, tracks);
-        return new YtmPlaylistResult(title.isEmpty() ? "YouTube Music" : title, tracks);
+
+        Set<String> seenTokens = new HashSet<>();
+        String continuation = extractContinuationToken(root);
+        int pages = 0;
+        while (continuation != null && !continuation.isEmpty() && !seenTokens.contains(continuation) && pages < 30) {
+            seenTokens.add(continuation);
+            pages++;
+            JSONObject nextRoot = postBrowse(context, null, null, continuation);
+            if (nextRoot == null) break;
+            int before = tracks.size();
+            collectTracksRecursive(nextRoot, tracks);
+            if (tracks.size() == before) break;
+            continuation = extractContinuationToken(nextRoot);
+        }
+
+        if (thumbUrl.isEmpty() && !tracks.isEmpty()) {
+            thumbUrl = tracks.get(0).thumbUrl;
+        }
+        return new YtmPlaylistResult(title.isEmpty() ? "YouTube Music" : title, thumbUrl, tracks);
     }
 
     public static String resolveBrowseId(String input) {
@@ -179,7 +202,7 @@ public final class YtmApiClient {
         return s;
     }
 
-    private static JSONObject postBrowse(Context context, String browseId, String params) throws IOException {
+    private static JSONObject postBrowse(Context context, String browseId, String params, String continuation) throws IOException {
         try {
             JSONObject client = new JSONObject();
             client.put("clientName", CLIENT_NAME);
@@ -194,9 +217,13 @@ public final class YtmApiClient {
 
             JSONObject body = new JSONObject();
             body.put("context", ctx);
-            body.put("browseId", browseId);
-            if (params != null && !params.isEmpty()) {
-                body.put("params", params);
+            if (continuation != null && !continuation.isEmpty()) {
+                body.put("continuation", continuation);
+            } else if (browseId != null && !browseId.isEmpty()) {
+                body.put("browseId", browseId);
+                if (params != null && !params.isEmpty()) {
+                    body.put("params", params);
+                }
             }
 
             HttpURLConnection conn = (HttpURLConnection) new URL(BROWSE_URL).openConnection();
@@ -403,6 +430,66 @@ public final class YtmApiClient {
             if (resp != null) {
                 String t = readRuns(resp.optJSONObject("title"));
                 if (!t.isEmpty()) return t;
+            }
+        }
+        return "";
+    }
+
+    private static String extractPlaylistThumb(JSONObject root) {
+        JSONObject header = root.optJSONObject("header");
+        if (header != null) {
+            JSONObject detail = header.optJSONObject("musicDetailHeaderRenderer");
+            if (detail != null) {
+                String t = extractLastThumb(detail.optJSONObject("thumbnail"));
+                if (!t.isEmpty()) return t;
+            }
+            JSONObject editable = header.optJSONObject("musicEditablePlaylistDetailHeaderRenderer");
+            if (editable != null) {
+                JSONObject inner = editable.optJSONObject("header");
+                if (inner != null && inner.optJSONObject("musicDetailHeaderRenderer") != null) {
+                    String t = extractLastThumb(inner.optJSONObject("musicDetailHeaderRenderer").optJSONObject("thumbnail"));
+                    if (!t.isEmpty()) return t;
+                }
+                if (inner != null && inner.optJSONObject("musicResponsiveHeaderRenderer") != null) {
+                    String t = extractLastThumb(inner.optJSONObject("musicResponsiveHeaderRenderer").optJSONObject("thumbnail"));
+                    if (!t.isEmpty()) return t;
+                }
+            }
+            JSONObject resp = header.optJSONObject("musicResponsiveHeaderRenderer");
+            if (resp != null) {
+                String t = extractLastThumb(resp.optJSONObject("thumbnail"));
+                if (!t.isEmpty()) return t;
+            }
+        }
+        return "";
+    }
+
+    private static String extractContinuationToken(Object node) {
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONObject nextCont = o.optJSONObject("nextContinuationData");
+            if (nextCont != null) {
+                String tok = nextCont.optString("continuation", "").trim();
+                if (!tok.isEmpty()) return tok;
+            }
+            JSONObject contItem = o.optJSONObject("continuationItemRenderer");
+            if (contItem != null) {
+                String tok = optPath(contItem, "continuationEndpoint", "continuationCommand", "token");
+                if (!tok.isEmpty()) return tok;
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    String key = names.optString(i);
+                    String tok = extractContinuationToken(o.opt(key));
+                    if (!tok.isEmpty()) return tok;
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                String tok = extractContinuationToken(arr.opt(i));
+                if (!tok.isEmpty()) return tok;
             }
         }
         return "";
