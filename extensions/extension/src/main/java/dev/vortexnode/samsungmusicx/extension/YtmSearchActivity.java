@@ -806,4 +806,8 @@ public final class YtmSearchActivity extends Activity {
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
 }

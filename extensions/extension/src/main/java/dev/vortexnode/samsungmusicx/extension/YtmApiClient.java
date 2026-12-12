@@ -353,6 +353,373 @@ public final class YtmApiClient {
         }
     }
 
+    public static YtmHomeFeed fetchHome(Context context, String chipParams) throws IOException {
+        JSONObject root = postBrowse(context, "FEmusic_home", chipParams, null);
+        YtmHomeFeed feed = new YtmHomeFeed();
+        if (root == null) return feed;
+        captureBellEndpoint(root);
+
+        JSONObject sectionList = findSectionListRenderer(root);
+        if (sectionList == null) return feed;
+
+        JSONObject header = sectionList.optJSONObject("header");
+        if (header != null) {
+            JSONObject chipCloud = header.optJSONObject("chipCloudRenderer");
+            if (chipCloud != null) {
+                JSONArray chips = chipCloud.optJSONArray("chips");
+                if (chips != null) {
+                    for (int i = 0; i < chips.length(); i++) {
+                        JSONObject cObj = chips.optJSONObject(i);
+                        if (cObj == null) continue;
+                        JSONObject chip = cObj.optJSONObject("chipCloudChipRenderer");
+                        if (chip == null) continue;
+                        String title = readRuns(chip.optJSONObject("text"));
+                        String params = optPath(chip, "navigationEndpoint", "browseEndpoint", "params");
+                        if (!title.isEmpty() && !params.isEmpty()) {
+                            feed.chips.add(new YtmChip(title, params));
+                        }
+                    }
+                }
+            }
+        }
+
+        parseSections(sectionList.optJSONArray("contents"), feed.sections);
+        return feed;
+    }
+
+    public static List<YtmItem> fetchMyPlaylists(Context context) throws IOException {
+        List<YtmItem> out = new ArrayList<>();
+        JSONObject root = postBrowse(context, "FEmusic_liked_playlists", null, null);
+        if (root == null) return out;
+
+        JSONObject sectionList = findSectionListRenderer(root);
+        if (sectionList == null) return out;
+
+        List<YtmSection> sections = new ArrayList<>();
+        parseSections(sectionList.optJSONArray("contents"), sections);
+        for (YtmSection sec : sections) {
+            for (YtmItem item : sec.items) {
+                if (!item.title.isEmpty() && (!item.browseId.isEmpty() || !item.playlistId.isEmpty() || !item.videoId.isEmpty())) {
+                    out.add(item);
+                }
+            }
+        }
+        return out;
+    }
+
+    public static YtmPlaylistResult fetchPlaylistOrAlbum(Context context, String browseIdOrUrl) throws IOException {
+        String browseId = resolveBrowseId(browseIdOrUrl);
+        if (browseId.isEmpty()) {
+            return new YtmPlaylistResult("YouTube Music", "", new ArrayList<>());
+        }
+        if (browseId.startsWith("VLRD") || browseId.startsWith("RD")) {
+            String plId = browseId.startsWith("VL") ? browseId.substring(2) : browseId;
+            YtmPlaylistResult mixRes = fetchWatchPlaylist(context, plId);
+            if (!mixRes.tracks.isEmpty()) {
+                return mixRes;
+            }
+        }
+        JSONObject root = null;
+        try {
+            root = postBrowse(context, browseId, null, null);
+        } catch (IOException ignored) {
+        }
+        if (root == null) {
+            String plId = browseId.startsWith("VL") ? browseId.substring(2) : browseId;
+            return fetchWatchPlaylist(context, plId);
+        }
+
+        String title = extractPlaylistTitle(root);
+        String thumbUrl = extractPlaylistThumb(root);
+        List<YtmItem> tracks = new ArrayList<>();
+        collectTracksRecursive(root, tracks);
+        if (tracks.isEmpty()) {
+            String plId = browseId.startsWith("VL") ? browseId.substring(2) : browseId;
+            YtmPlaylistResult fallbackRes = fetchWatchPlaylist(context, plId);
+            if (!fallbackRes.tracks.isEmpty()) {
+                return fallbackRes;
+            }
+        }
+
+        Set<String> seenTokens = new HashSet<>();
+        String continuation = extractContinuationToken(root);
+        int pages = 0;
+        while (continuation != null && !continuation.isEmpty() && !seenTokens.contains(continuation) && pages < 30) {
+            seenTokens.add(continuation);
+            pages++;
+            JSONObject nextRoot = postBrowse(context, null, null, continuation);
+            if (nextRoot == null) break;
+            int before = tracks.size();
+            collectTracksRecursive(nextRoot, tracks);
+            if (tracks.size() == before) break;
+            continuation = extractContinuationToken(nextRoot);
+        }
+
+        if (thumbUrl.isEmpty() && !tracks.isEmpty()) {
+            thumbUrl = tracks.get(0).thumbUrl;
+        }
+        if (!thumbUrl.isEmpty()) {
+            for (int i = 0; i < tracks.size(); i++) {
+                YtmItem t = tracks.get(i);
+                if (t.thumbUrl.isEmpty()) {
+                    tracks.set(i, new YtmItem(t.title, t.subtitle, t.browseId, t.playlistId, t.videoId, thumbUrl));
+                }
+            }
+        }
+        return new YtmPlaylistResult(title.isEmpty() ? "YouTube Music" : title, thumbUrl, tracks);
+    }
+
+    public static boolean likeVideo(Context context, String videoId, String status) throws IOException {
+        if (context == null || videoId == null || videoId.isEmpty()) return false;
+        if (!YtmAuthStore.isLoggedIn(context)) {
+            throw new IOException("Sign in required");
+        }
+        String endpoint;
+        if ("LIKE".equalsIgnoreCase(status)) {
+            endpoint = "like/like";
+        } else if ("DISLIKE".equalsIgnoreCase(status)) {
+            endpoint = "like/dislike";
+        } else {
+            endpoint = "like/removelike";
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            JSONObject target = new JSONObject();
+            target.put("videoId", videoId);
+            body.put("target", target);
+            postInnerTube(context, API_BASE + endpoint + "?prettyPrint=false", body);
+            return true;
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
+    public static boolean addVideoToPlaylist(Context context, String playlistIdOrBrowseId, String videoId) throws IOException {
+        if (context == null || playlistIdOrBrowseId == null || playlistIdOrBrowseId.isEmpty()
+                || videoId == null || videoId.isEmpty()) {
+            return false;
+        }
+        if (!YtmAuthStore.isLoggedIn(context)) {
+            throw new IOException("Sign in required");
+        }
+        String cleanId = playlistIdOrBrowseId.trim();
+        if (cleanId.startsWith("VL")) {
+            cleanId = cleanId.substring(2);
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            body.put("playlistId", cleanId);
+            JSONObject action = new JSONObject();
+            action.put("action", "ACTION_ADD_VIDEO");
+            action.put("addedVideoId", videoId);
+            JSONArray actions = new JSONArray();
+            actions.put(action);
+            body.put("actions", actions);
+            JSONObject resp = postInnerTube(context, EDIT_PLAYLIST_URL, body);
+            String st = resp == null ? "" : resp.optString("status", "");
+            return st.isEmpty() || "STATUS_SUCCEEDED".equals(st);
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
+    public static String resolveBrowseId(String input) {
+        if (input == null) return "";
+        String s = input.trim();
+        if (s.isEmpty()) return "";
+        if (s.startsWith("http://") || s.startsWith("https://")) {
+            try {
+                Uri uri = Uri.parse(s);
+                String list = uri.getQueryParameter("list");
+                if (list != null && !list.isEmpty()) {
+                    return list.startsWith("VL") ? list : "VL" + list;
+                }
+                String v = uri.getQueryParameter("v");
+                if (v != null && !v.isEmpty()) {
+                    return "VL" + v;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (s.startsWith("PL") || s.startsWith("OLAK") || s.startsWith("RD") || s.equals("LM")) {
+            return "VL" + s;
+        }
+        return s;
+    }
+
+    private static JSONObject buildContextJson() throws Exception {
+        JSONObject client = new JSONObject();
+        client.put("clientName", CLIENT_NAME);
+        client.put("clientVersion", CLIENT_VERSION);
+        String lang = Locale.getDefault().getLanguage();
+        client.put("hl", (lang == null || lang.isEmpty()) ? "en" : lang);
+        String country = Locale.getDefault().getCountry();
+        client.put("gl", (country == null || country.isEmpty()) ? "US" : country);
+
+        JSONObject ctx = new JSONObject();
+        ctx.put("client", client);
+        return ctx;
+    }
+
+    private static JSONObject postBrowse(Context context, String browseId, String params, String continuation) throws IOException {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            if (continuation != null && !continuation.isEmpty()) {
+                body.put("continuation", continuation);
+            } else if (browseId != null && !browseId.isEmpty()) {
+                body.put("browseId", browseId);
+                if (params != null && !params.isEmpty()) {
+                    body.put("params", params);
+                }
+            }
+            return postInnerTube(context, BROWSE_URL, body);
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
+    private static JSONObject postInnerTube(Context context, String url, JSONObject body) throws IOException {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("Origin", ORIGIN);
+            conn.setRequestProperty("Referer", ORIGIN + "/");
+            conn.setRequestProperty("X-Youtube-Client-Name", "67");
+            conn.setRequestProperty("X-Youtube-Client-Version", CLIENT_VERSION);
+
+            if (YtmAuthStore.isLoggedIn(context)) {
+                String auth = YtmAuthStore.buildSapisidHashAuth(context);
+                if (!auth.isEmpty()) {
+                    conn.setRequestProperty("Authorization", auth);
+                }
+                conn.setRequestProperty("Cookie", YtmAuthStore.getCookies(context));
+                conn.setRequestProperty("X-Origin", ORIGIN);
+            }
+
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String resp = is == null ? "" : readAll(is);
+            if (code >= 400) {
+                throw new IOException("HTTP " + code);
+            }
+            return new JSONObject(resp);
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
+    private static JSONObject findSectionListRenderer(JSONObject root) {
+        JSONObject single = root.optJSONObject("contents");
+        if (single == null) return null;
+        JSONObject sc = single.optJSONObject("singleColumnBrowseResultsRenderer");
+        if (sc != null) {
+            JSONArray tabs = sc.optJSONArray("tabs");
+            if (tabs != null && tabs.length() > 0) {
+                JSONObject t0 = tabs.optJSONObject(0);
+                if (t0 != null) {
+                    JSONObject tr = t0.optJSONObject("tabRenderer");
+                    if (tr != null) {
+                        JSONObject content = tr.optJSONObject("content");
+                        if (content != null) {
+                            return content.optJSONObject("sectionListRenderer");
+                        }
+                    }
+                }
+            }
+        }
+        return single.optJSONObject("sectionListRenderer");
+    }
+
+    private static void parseSections(JSONArray contents, List<YtmSection> out) {
+        if (contents == null) return;
+        for (int i = 0; i < contents.length(); i++) {
+            JSONObject secObj = contents.optJSONObject(i);
+            if (secObj == null) continue;
+
+            JSONObject carousel = secObj.optJSONObject("musicCarouselShelfRenderer");
+            if (carousel != null) {
+                String title = readRuns(carousel.optJSONObject("header") != null
+                        ? carousel.optJSONObject("header").optJSONObject("musicCarouselShelfBasicHeaderRenderer") != null
+                        ? carousel.optJSONObject("header").optJSONObject("musicCarouselShelfBasicHeaderRenderer").optJSONObject("title")
+                        : null
+                        : null);
+                List<YtmItem> items = new ArrayList<>();
+                parseShelfItems(carousel.optJSONArray("contents"), items);
+                if (!items.isEmpty()) {
+                    out.add(new YtmSection(title, items));
+                }
+                continue;
+            }
+
+            JSONObject shelf = secObj.optJSONObject("musicShelfRenderer");
+            if (shelf != null) {
+                String title = readRuns(shelf.optJSONObject("title"));
+                List<YtmItem> items = new ArrayList<>();
+                parseShelfItems(shelf.optJSONArray("contents"), items);
+                if (!items.isEmpty()) {
+                    out.add(new YtmSection(title, items));
+                }
+                continue;
+            }
+
+            JSONObject grid = secObj.optJSONObject("gridRenderer");
+            if (grid != null) {
+                String title = "";
+                JSONObject hdr = grid.optJSONObject("header");
+                if (hdr != null && hdr.optJSONObject("gridHeaderRenderer") != null) {
+                    title = readRuns(hdr.optJSONObject("gridHeaderRenderer").optJSONObject("title"));
+                }
+                List<YtmItem> items = new ArrayList<>();
+                parseShelfItems(grid.optJSONArray("items"), items);
+                if (!items.isEmpty()) {
+                    out.add(new YtmSection(title, items));
+                }
+            }
+        }
+    }
+
+    private static void parseShelfItems(JSONArray arr, List<YtmItem> out) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+
+            JSONObject twoRow = obj.optJSONObject("musicTwoRowItemRenderer");
+            if (twoRow != null) {
+                YtmItem item = parseTwoRowItem(twoRow);
+                if (item != null) out.add(item);
+                continue;
+            }
+
+            JSONObject resp = obj.optJSONObject("musicResponsiveListItemRenderer");
+            if (resp != null) {
+                YtmItem item = parseResponsiveItem(resp);
+                if (item != null) out.add(item);
+            }
+        }
+    }
+
     private static YtmItem parseTwoRowItem(JSONObject o) {
         String title = readRuns(o.optJSONObject("title"));
         if (title.isEmpty()) return null;
