@@ -35,6 +35,10 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.inputmethod.EditorInfo;
+import android.os.Build;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.ListView;
 import java.util.ArrayList;
 import java.util.regex.Matcher;
@@ -853,14 +857,30 @@ public final class YtmHomeView {
         }
     }
 
+    private static GradientDrawable roundedBgWithStroke(int fillColor, int strokeColor, int radiusPx, int strokePx) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fillColor);
+        d.setCornerRadius(radiusPx);
+        if (strokeColor != 0 && strokePx > 0) {
+            d.setStroke(strokePx, strokeColor);
+        }
+        return d;
+    }
+
     public static void showUnifiedSearchDialog(Context context) {
         if (context == null) return;
         boolean ru = isRu();
         Palette pal = new Palette(isDarkMode(context));
 
+        int inputBg = pal.dark ? Color.parseColor("#32323C") : Color.WHITE;
+        int inputStroke = pal.dark ? Color.parseColor("#666678") : Color.parseColor("#B0B0C0");
+        int hintColor = pal.dark ? Color.parseColor("#B2B2C0") : Color.parseColor("#757582");
+        int inactiveBg = pal.dark ? Color.parseColor("#2B2B34") : Color.parseColor("#E6E6EE");
+        int inactiveStroke = pal.dark ? Color.parseColor("#68687A") : Color.parseColor("#A8A8B8");
+
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 8));
+        root.setPadding(dp(context, 18), dp(context, 12), dp(context, 18), dp(context, 12));
 
         LinearLayout searchBar = new LinearLayout(context);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -869,11 +889,11 @@ public final class YtmHomeView {
         EditText queryInput = new EditText(context);
         queryInput.setHint(ru ? "Трек, исполнитель, альбом..." : "Track, artist, album...");
         queryInput.setTextColor(pal.primaryText);
-        queryInput.setHintTextColor(pal.secondaryText);
+        queryInput.setHintTextColor(hintColor);
         queryInput.setSingleLine(true);
         queryInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
-        queryInput.setBackground(roundedBg(pal.pillBg, dp(context, 12)));
-        queryInput.setPadding(dp(context, 12), dp(context, 10), dp(context, 12), dp(context, 10));
+        queryInput.setBackground(roundedBgWithStroke(inputBg, inputStroke, dp(context, 14), dp(context, 2)));
+        queryInput.setPadding(dp(context, 14), dp(context, 11), dp(context, 14), dp(context, 11));
         LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         qLp.rightMargin = dp(context, 8);
         searchBar.addView(queryInput, qLp);
@@ -886,198 +906,32 @@ public final class YtmHomeView {
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        mLp.topMargin = dp(context, 10);
-        mLp.bottomMargin = dp(context, 8);
+        mLp.topMargin = dp(context, 12);
 
         TextView tabYtm = makePillButton(context, "YouTube Music", pal.activeChipBg, pal.activeChipText);
         LinearLayout.LayoutParams t1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         t1Lp.rightMargin = dp(context, 8);
         modeRow.addView(tabYtm, t1Lp);
 
-        TextView tabLocal = makePillButton(context, ru ? "Моя музыка" : "My Music", pal.chipBg, pal.primaryText);
+        TextView tabLocal = makePillButton(context, ru ? "Моя музыка" : "My Music", inactiveBg, pal.primaryText);
+        tabLocal.setBackground(roundedBgWithStroke(inactiveBg, inactiveStroke, dp(context, 20), dp(context, 1)));
         LinearLayout.LayoutParams t2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         modeRow.addView(tabLocal, t2Lp);
         root.addView(modeRow, mLp);
 
-        TextView statusTv = new TextView(context);
-        statusTv.setTextColor(pal.secondaryText);
-        statusTv.setTextSize(13f);
-        statusTv.setGravity(Gravity.CENTER);
-        statusTv.setPadding(dp(context, 8), dp(context, 16), dp(context, 8), dp(context, 16));
-        statusTv.setText(ru ? "Введите запрос для поиска" : "Enter a search query");
-        root.addView(statusTv);
-
-        ListView listView = new ListView(context);
-        listView.setDividerHeight(0);
-        listView.setVisibility(View.GONE);
-        root.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 340)));
-
         final boolean[] useYtm = {true};
-        final List<YtmApiClient.YtmItem> ytmResults = new ArrayList<>();
-        final List<LocalTrack> localResults = new ArrayList<>();
-        final int[] searchSeq = {0};
-
-        BaseAdapter adapter = new BaseAdapter() {
-            @Override
-            public int getCount() {
-                return useYtm[0] ? ytmResults.size() : localResults.size();
-            }
-
-            @Override
-            public Object getItem(int position) {
-                return useYtm[0] ? ytmResults.get(position) : localResults.get(position);
-            }
-
-            @Override
-            public long getItemId(int position) {
-                return position;
-            }
-
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                LinearLayout row;
-                ImageView thumb;
-                TextView titleTv;
-                TextView subTv;
-                if (convertView instanceof LinearLayout) {
-                    row = (LinearLayout) convertView;
-                    thumb = (ImageView) row.getChildAt(0);
-                    LinearLayout col = (LinearLayout) row.getChildAt(1);
-                    titleTv = (TextView) col.getChildAt(0);
-                    subTv = (TextView) col.getChildAt(1);
-                } else {
-                    row = new LinearLayout(context);
-                    row.setOrientation(LinearLayout.HORIZONTAL);
-                    row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 8));
-
-                    thumb = new ImageView(context);
-                    thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    thumb.setBackground(roundedBg(pal.pillBg, dp(context, 8)));
-                    thumb.setClipToOutline(true);
-                    LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(dp(context, 46), dp(context, 46));
-                    tLp.rightMargin = dp(context, 12);
-                    row.addView(thumb, tLp);
-
-                    LinearLayout col = new LinearLayout(context);
-                    col.setOrientation(LinearLayout.VERTICAL);
-
-                    titleTv = new TextView(context);
-                    titleTv.setTextColor(pal.primaryText);
-                    titleTv.setTextSize(14f);
-                    titleTv.setMaxLines(1);
-                    titleTv.setEllipsize(TextUtils.TruncateAt.END);
-                    col.addView(titleTv);
-
-                    subTv = new TextView(context);
-                    subTv.setTextColor(pal.secondaryText);
-                    subTv.setTextSize(12f);
-                    subTv.setMaxLines(1);
-                    subTv.setEllipsize(TextUtils.TruncateAt.END);
-                    col.addView(subTv);
-
-                    row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                }
-
-                if (useYtm[0]) {
-                    YtmApiClient.YtmItem item = ytmResults.get(position);
-                    thumb.setVisibility(View.VISIBLE);
-                    titleTv.setText(item.title);
-                    subTv.setText(item.subtitle);
-                    loadThumb(thumb, item.thumbUrl);
-                } else {
-                    LocalTrack lt = localResults.get(position);
-                    thumb.setVisibility(View.GONE);
-                    titleTv.setText(lt.title);
-                    String sub = lt.artist;
-                    if (!lt.album.isEmpty()) {
-                        sub = sub.isEmpty() ? lt.album : (sub + " / " + lt.album);
-                    }
-                    subTv.setText(sub);
-                }
-                return row;
-            }
-        };
-        listView.setAdapter(adapter);
-
-        Runnable runSearch = () -> {
-            final String q = queryInput.getText().toString().trim();
-            final boolean isYtmMode = useYtm[0];
-            if (isYtmMode && q.isEmpty()) {
-                ytmResults.clear();
-                adapter.notifyDataSetChanged();
-                listView.setVisibility(View.GONE);
-                statusTv.setVisibility(View.VISIBLE);
-                statusTv.setText(ru ? "Введите запрос для поиска в YouTube Music" : "Enter a query to search YouTube Music");
-                return;
-            }
-            final int seq = ++searchSeq[0];
-            statusTv.setVisibility(View.VISIBLE);
-            statusTv.setText(ru ? "Поиск..." : "Searching...");
-            listView.setVisibility(View.GONE);
-
-            NET_EXEC.execute(() -> {
-                if (isYtmMode) {
-                    List<YtmApiClient.YtmItem> found = new ArrayList<>();
-                    String err = null;
-                    try {
-                        found = YtmApiClient.search(context, q);
-                    } catch (Exception e) {
-                        err = e.getMessage();
-                    }
-                    final List<YtmApiClient.YtmItem> fFound = found;
-                    final String fErr = err;
-                    MAIN.post(() -> {
-                        if (seq != searchSeq[0] || !useYtm[0]) return;
-                        ytmResults.clear();
-                        if (fFound != null) ytmResults.addAll(fFound);
-                        adapter.notifyDataSetChanged();
-                        if (fErr != null) {
-                            statusTv.setVisibility(View.VISIBLE);
-                            statusTv.setText((ru ? "Ошибка: " : "Error: ") + fErr);
-                            listView.setVisibility(View.GONE);
-                        } else if (ytmResults.isEmpty()) {
-                            statusTv.setVisibility(View.VISIBLE);
-                            statusTv.setText(ru ? "Ничего не найдено" : "Nothing found");
-                            listView.setVisibility(View.GONE);
-                        } else {
-                            statusTv.setVisibility(View.GONE);
-                            listView.setVisibility(View.VISIBLE);
-                        }
-                    });
-                } else {
-                    List<LocalTrack> found = queryLocalTracks(context, q);
-                    MAIN.post(() -> {
-                        if (seq != searchSeq[0] || useYtm[0]) return;
-                        localResults.clear();
-                        localResults.addAll(found);
-                        adapter.notifyDataSetChanged();
-                        if (localResults.isEmpty()) {
-                            statusTv.setVisibility(View.VISIBLE);
-                            statusTv.setText(ru ? "Локальные треки не найдены" : "No local tracks found");
-                            listView.setVisibility(View.GONE);
-                        } else {
-                            statusTv.setVisibility(View.GONE);
-                            listView.setVisibility(View.VISIBLE);
-                        }
-                    });
-                }
-            });
-        };
-
         Runnable updateTabs = () -> {
             if (useYtm[0]) {
                 tabYtm.setBackground(roundedBg(pal.activeChipBg, dp(context, 20)));
                 tabYtm.setTextColor(pal.activeChipText);
-                tabLocal.setBackground(roundedBg(pal.chipBg, dp(context, 20)));
+                tabLocal.setBackground(roundedBgWithStroke(inactiveBg, inactiveStroke, dp(context, 20), dp(context, 1)));
                 tabLocal.setTextColor(pal.primaryText);
             } else {
                 tabLocal.setBackground(roundedBg(pal.activeChipBg, dp(context, 20)));
                 tabLocal.setTextColor(pal.activeChipText);
-                tabYtm.setBackground(roundedBg(pal.chipBg, dp(context, 20)));
+                tabYtm.setBackground(roundedBgWithStroke(inactiveBg, inactiveStroke, dp(context, 20), dp(context, 1)));
                 tabYtm.setTextColor(pal.primaryText);
             }
-            runSearch.run();
         };
 
         tabYtm.setOnClickListener(v -> {
@@ -1092,14 +946,6 @@ public final class YtmHomeView {
                 updateTabs.run();
             }
         });
-        goBtn.setOnClickListener(v -> runSearch.run());
-        queryInput.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
-                runSearch.run();
-                return true;
-            }
-            return false;
-        });
 
         AlertDialog dlg = new AlertDialog.Builder(context, pal.dialogTheme)
                 .setTitle(ru ? "Поиск" : "Search")
@@ -1107,81 +953,54 @@ public final class YtmHomeView {
                 .setNegativeButton(android.R.string.cancel, null)
                 .create();
 
-        listView.setOnItemClickListener((parent, view, position, id) -> {
-            if (useYtm[0]) {
-                if (position >= 0 && position < ytmResults.size()) {
-                    YtmApiClient.YtmItem item = ytmResults.get(position);
-                    dlg.dismiss();
-                    openItem(context, item);
-                }
-            } else {
-                if (position >= 0 && position < localResults.size()) {
-                    dlg.dismiss();
-                    playLocalTracks(context, localResults, position);
-                }
+        Runnable launchSearch = () -> {
+            String q = queryInput.getText().toString().trim();
+            if (useYtm[0] && q.isEmpty()) {
+                Toast.makeText(context, ru ? "Введите запрос для поиска" : "Enter a search query", Toast.LENGTH_SHORT).show();
+                return;
             }
+            try {
+                InputMethodManager imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(queryInput.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {
+            }
+            dlg.dismiss();
+            Intent intent = new Intent(context, YtmSearchActivity.class);
+            intent.putExtra(YtmSearchActivity.EXTRA_QUERY, q);
+            intent.putExtra(YtmSearchActivity.EXTRA_MODE, useYtm[0] ? YtmSearchActivity.MODE_YTM : YtmSearchActivity.MODE_LOCAL);
+            context.startActivity(intent);
+        };
+
+        goBtn.setOnClickListener(v -> launchSearch.run());
+        queryInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                launchSearch.run();
+                return true;
+            }
+            return false;
         });
 
         dlg.show();
-    }
 
-    private static List<LocalTrack> queryLocalTracks(Context context, String q) {
-        List<LocalTrack> out = new ArrayList<>();
-        try {
-            Uri uri = Uri.parse("content://" + context.getPackageName() + "/audio/media/all");
-            String selection = "(source_id IS NULL OR source_id NOT LIKE 'ytm:%')";
-            String[] args = null;
-            if (q != null && !q.isEmpty()) {
-                selection += " AND (title LIKE ? OR artist LIKE ? OR album LIKE ?)";
-                String like = "%" + q + "%";
-                args = new String[]{like, like, like};
-            }
-            try (Cursor c = context.getContentResolver().query(
-                    uri,
-                    new String[]{"_id", "title", "artist", "album"},
-                    selection,
-                    args,
-                    "title COLLATE NOCASE ASC LIMIT 100"
-            )) {
-                if (c != null) {
-                    while (c.moveToNext()) {
-                        long id = c.getLong(0);
-                        if (id <= 0L) continue;
-                        out.add(new LocalTrack(id, c.getString(1), c.getString(2), c.getString(3)));
-                    }
+        Window w = dlg.getWindow();
+        if (w != null) {
+            w.setGravity(Gravity.CENTER);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.dimAmount = 0.55f;
+            lp.gravity = Gravity.CENTER;
+            if (Build.VERSION.SDK_INT >= 31) {
+                try {
+                    w.addFlags(0x00000004); // WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    WindowManager.LayoutParams.class.getMethod("setBlurBehindRadius", int.class)
+                            .invoke(lp, dp(context, 22));
+                } catch (Throwable ignored) {
                 }
             }
-        } catch (Throwable ignored) {
+            w.setAttributes(lp);
         }
-        return out;
-    }
-
-    private static void playLocalTracks(Context context, List<LocalTrack> tracks, int startIndex) {
-        if (context == null || tracks == null || tracks.isEmpty()) return;
-        Context app = context.getApplicationContext();
-        long[] ids = new long[tracks.size()];
-        for (int i = 0; i < tracks.size(); i++) {
-            ids[i] = tracks.get(i).id;
-        }
-        int pos = Math.max(0, Math.min(startIndex, ids.length - 1));
-        Bundle args = new Bundle();
-        args.putInt("value_1", 0x110001);
-        args.putInt("value_2", 0);
-        args.putLongArray("value_3", ids);
-        args.putInt("value_4", pos);
-        args.putBoolean("value_5", true);
-        args.putBundle("value_6", new Bundle());
-        args.putLong("value_7", 0L);
-
-        Intent intent = new Intent("com.samsung.android.app.music.core.action.foreground.PLAY_LIST");
-        intent.setComponent(new ComponentName(
-                app.getPackageName(),
-                "com.samsung.android.app.music.ui.player.service.PlayerService"
-        ));
-        intent.putExtra("args", args);
-        try {
-            app.startForegroundService(intent);
-        } catch (Throwable ignored) {
-        }
+        queryInput.requestFocus();
     }
 }

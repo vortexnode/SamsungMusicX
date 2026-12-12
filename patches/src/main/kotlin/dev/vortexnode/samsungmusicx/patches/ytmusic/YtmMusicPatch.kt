@@ -28,6 +28,7 @@ private const val YTM_BRIDGE = "Ldev/vortexnode/samsungmusicx/extension/YtmBridg
 private const val YTM_AUTH_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmAuthActivity"
 private const val YTM_PLAYLIST_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmPlaylistActivity"
 private const val YTM_SETTINGS_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmSettingsActivity"
+private const val YTM_SEARCH_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmSearchActivity"
 
 private val ytMusicResourcePatch = resourcePatch(
     description = "Registers YtmAuthActivity and YtmPlaylistActivity in AndroidManifest.xml and enables localhost cleartext traffic.",
@@ -41,7 +42,7 @@ private val ytMusicResourcePatch = resourcePatch(
             app.removeAttribute("android:networkSecurityConfig")
             app.setAttributeNS(ANDROID_NS, "android:usesCleartextTraffic", "true")
 
-            for (actName in listOf(YTM_AUTH_ACTIVITY, YTM_PLAYLIST_ACTIVITY, YTM_SETTINGS_ACTIVITY)) {
+            for (actName in listOf(YTM_AUTH_ACTIVITY, YTM_PLAYLIST_ACTIVITY, YTM_SETTINGS_ACTIVITY, YTM_SEARCH_ACTIVITY)) {
                 if (!hasActivity(app, actName)) {
                     val activity = doc.createElement("activity").apply {
                         setAttributeNS(ANDROID_NS, "android:name", actName)
