@@ -189,12 +189,22 @@ public final class YtmTrackStore {
             Integer albCnt = albumCounts.get(cached.albumId);
             boolean sharedAlbum = cached.albumId <= 0L || (albCnt != null && albCnt > 1);
             if (staleArtist || sharedAlbum) {
+                int deleted = 0;
                 try {
-                    cr.delete(insertUri, "_id=?", new String[]{String.valueOf(cached.id)});
+                    deleted = cr.delete(insertUri, "_id=?", new String[]{String.valueOf(cached.id)});
                 } catch (Throwable ignored) {
                 }
-                existing.remove(sourceId);
-                cached = null;
+                if (deleted > 0) {
+                    existing.remove(sourceId);
+                    cached = null;
+                } else {
+                    updateTrackInPlace(cr, queryAllUri, cached.id, item, albumTitle, parsedArtist);
+                    long refreshedAlbumId = queryAlbumId(cr, queryAllUri, cached.id);
+                    if (refreshedAlbumId > 0L) {
+                        cached = new ExistingRow(cached.id, parsedArtist, refreshedAlbumId);
+                        existing.put(sourceId, cached);
+                    }
+                }
             }
         }
 
@@ -204,7 +214,7 @@ public final class YtmTrackStore {
             id = cached.id;
             albumId = cached.albumId;
         } else {
-            id = insertTrack(cr, insertUri, item, albumTitle, parsedArtist);
+            id = insertTrack(cr, queryAllUri, insertUri, item, albumTitle, parsedArtist);
             if (id > 0L) {
                 albumId = queryAlbumId(cr, queryAllUri, id);
                 existing.put(sourceId, new ExistingRow(id, parsedArtist, albumId));
@@ -289,8 +299,39 @@ public final class YtmTrackStore {
         }
     }
 
+    private static void updateTrackInPlace(
+            ContentResolver cr,
+            Uri queryAllUri,
+            long trackId,
+            YtmApiClient.YtmItem item,
+            String albumTitle,
+            String artist
+    ) {
+        String title = (item.title == null || item.title.isEmpty()) ? item.videoId : item.title;
+        String finalArtist = (artist == null || artist.isEmpty()) ? "YouTube Music" : artist;
+        String album = (albumTitle == null || albumTitle.isEmpty()) ? finalArtist : albumTitle;
+        long durationMs = extractDurationMs(item.subtitle);
+
+        ContentValues cv = new ContentValues();
+        cv.put("cp_attrs", CP_ATTRS_DLNA_HTTP);
+        cv.put("title", title);
+        cv.put("_display_name", title);
+        cv.put("artist", finalArtist);
+        cv.put("album", album);
+        cv.put("source_artist_id", "ytm_artist:" + finalArtist);
+        cv.put("source_album_id", "ytm_album:" + item.videoId);
+        if (durationMs > 0L) {
+            cv.put("duration", durationMs);
+        }
+        try {
+            cr.update(queryAllUri, cv, "_id=?", new String[]{String.valueOf(trackId)});
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static long insertTrack(
             ContentResolver cr,
+            Uri queryAllUri,
             Uri insertUri,
             YtmApiClient.YtmItem item,
             String albumTitle,
@@ -321,6 +362,22 @@ public final class YtmTrackStore {
             Uri inserted = cr.insert(insertUri, cv);
             if (inserted != null) {
                 return ContentUris.parseId(inserted);
+            }
+            try (Cursor c = cr.query(
+                    queryAllUri,
+                    new String[]{"_id"},
+                    "source_id=? OR _data=?",
+                    new String[]{sourceId, dataUri},
+                    null
+            )) {
+                if (c != null && c.moveToFirst()) {
+                    long existingId = c.getLong(0);
+                    if (existingId > 0L) {
+                        updateTrackInPlace(cr, queryAllUri, existingId, item, albumTitle, finalArtist);
+                        return existingId;
+                    }
+                }
+            } catch (Throwable ignored) {
             }
             if (lastError.isEmpty()) lastError = "insert_null";
         } catch (Throwable t) {
