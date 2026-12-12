@@ -79,6 +79,12 @@ public final class YtmSettingsActivity extends Activity {
         return night == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    private int dialogTheme() {
+        return isDark()
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+    }
+
     private boolean isRu() {
         String lang = Locale.getDefault().getLanguage();
         return lang != null && lang.toLowerCase(Locale.US).startsWith("ru");
