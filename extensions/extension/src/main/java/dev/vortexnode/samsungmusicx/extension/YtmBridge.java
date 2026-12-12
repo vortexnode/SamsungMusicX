@@ -11,6 +11,12 @@ import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
 import android.net.Uri;
 import android.os.Bundle;
+import android.widget.ListView;
+import android.widget.EditText;
+import android.text.TextWatcher;
+import android.text.Editable;
+import android.os.LocaleList;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.LruCache;
@@ -753,6 +759,22 @@ public final class YtmBridge {
 
     private static final String PREF_KEY_YTM_HUB = "ytm_settings_hub";
     private static final String PREF_KEY_YTM_CAT = "ytm_settings_category";
+    private static final String PREF_KEY_APP_LANG = "smx_app_language";
+    private static final String PREF_KEY_APP_LANG_CAT = "smx_app_language_category";
+    private static final String[] SUPPORTED_LOCALES = new String[]{
+            "", "ru", "en", "en-US", "en-GB", "uk", "be", "kk", "uz", "az", "hy", "ka", "ky", "tg", "tk",
+            "de", "fr", "es", "es-ES", "es-419", "it", "pt", "pt-BR", "pt-PT", "pl", "nl", "tr", "ar",
+            "ja", "ko", "zh-CN", "zh-TW", "zh-HK", "zh-SG", "hi", "vi", "th", "id", "ms", "cs", "sk",
+            "hu", "ro", "bg", "el", "he", "fa", "sv", "da", "nb", "fi", "et", "lt", "lv", "hr", "sr",
+            "sr-Latn", "sl", "bs", "mk", "sq", "is", "ga", "ca", "eu", "gl", "af", "am", "as", "az-AZ",
+            "be-BY", "bn", "bn-BD", "bn-IN", "bo", "ckb-IQ", "ckb-IR", "en-AU", "en-CA", "en-DI",
+            "en-IE", "en-IN", "en-PH", "en-XC", "en-ZG", "es-US", "et-EE", "eu-ES", "fr-CA", "gl-ES",
+            "gu", "gu-IN", "ha", "hy-AM", "ig", "in", "is-IS", "iw", "ka-GE", "kk-KZ", "km", "km-KH",
+            "kn", "kn-IN", "ku", "ky-KG", "lo", "lo-LA", "mg", "mk-MK", "ml", "ml-IN", "mn", "mn-MN",
+            "mr", "mr-IN", "ms-MY", "my", "my-MM", "my-ZG", "ne", "ne-NP", "or", "pa", "pa-IN", "pl-SP",
+            "si", "si-LK", "sq-AL", "sw", "ta", "ta-IN", "te", "te-IN", "tl", "ug-CN", "ur", "ur-PK",
+            "uz-UZ", "xh", "yo", "zu"
+    };
 
     public static void injectYtmSettings(Object prefScreenObj, Activity activity) {
         if (prefScreenObj == null || activity == null) return;
@@ -827,6 +849,20 @@ public final class YtmBridge {
             setSummary.invoke(item, summary);
 
             addPref.invoke(cat, item);
+
+            // Add App Language selector at the very bottom of Samsung Music Settings
+            if (findPref.invoke(prefScreenObj, PREF_KEY_APP_LANG) == null) {
+                Object langCat = prefCatClass.getConstructor(Context.class).newInstance(activity);
+                keyField.set(langCat, PREF_KEY_APP_LANG_CAT);
+                titleField.set(langCat, ru ? "Язык" : "Language");
+                addPref.invoke(prefScreenObj, langCat);
+
+                Object langItem = prefClass.getConstructor(Context.class).newInstance(activity);
+                keyField.set(langItem, PREF_KEY_APP_LANG);
+                titleField.set(langItem, ru ? "Язык приложения" : "App language");
+                setSummary.invoke(langItem, getCurrentAppLocaleLabel(activity, ru));
+                addPref.invoke(langCat, langItem);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -841,9 +877,162 @@ public final class YtmBridge {
                 activity.startActivity(intent);
                 return true;
             }
+            if (PREF_KEY_APP_LANG.equals(key)) {
+                showAppLanguageDialog(activity);
+                return true;
+            }
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    private static String getCurrentAppLocaleLabel(Context ctx, boolean ru) {
+        String tag = getAppLocaleTag(ctx);
+        if (tag.isEmpty()) {
+            return ru ? "Системный по умолчанию" : "System default";
+        }
+        Locale loc = Locale.forLanguageTag(tag);
+        String name = loc.getDisplayName(loc);
+        if (name == null || name.isEmpty()) name = tag;
+        return name + " (" + tag + ")";
+    }
+
+    private static String getAppLocaleTag(Context ctx) {
+        if (Build.VERSION.SDK_INT >= 33 && ctx != null) {
+            try {
+                Object lm = ctx.getSystemService("locale");
+                if (lm != null) {
+                    Method getAppLocales = lm.getClass().getMethod("getApplicationLocales");
+                    Object ll = getAppLocales.invoke(lm);
+                    if (ll instanceof LocaleList) {
+                        LocaleList list = (LocaleList) ll;
+                        if (!list.isEmpty()) {
+                            return list.get(0).toLanguageTag();
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static void applyAppLocaleTag(Activity activity, String tag) {
+        if (activity == null) return;
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                Object lm = activity.getSystemService("locale");
+                if (lm != null) {
+                    Method setAppLocales = lm.getClass().getMethod("setApplicationLocales", LocaleList.class);
+                    LocaleList list = (tag == null || tag.isEmpty())
+                            ? LocaleList.getEmptyLocaleList()
+                            : LocaleList.forLanguageTags(tag);
+                    setAppLocales.invoke(lm, list);
+                    activity.recreate();
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Locale target = (tag == null || tag.isEmpty()) ? Locale.getDefault() : Locale.forLanguageTag(tag);
+        Locale.setDefault(target);
+        Configuration cfg = new Configuration(activity.getResources().getConfiguration());
+        cfg.setLocale(target);
+        activity.getResources().updateConfiguration(cfg, activity.getResources().getDisplayMetrics());
+        activity.recreate();
+    }
+
+    private static void showAppLanguageDialog(Activity activity) {
+        if (activity == null || activity.isFinishing()) return;
+        final boolean ru = Locale.getDefault().getLanguage().toLowerCase(Locale.US).startsWith("ru");
+        boolean dark = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        int dialogTheme = dark
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+        float d = activity.getResources().getDisplayMetrics().density;
+        int pad = Math.round(16 * d);
+        int textColor = dark ? Color.WHITE : Color.parseColor("#121214");
+        int subColor = dark ? Color.parseColor("#9A9AA3") : Color.parseColor("#6E6E77");
+
+        final List<String[]> allEntries = new ArrayList<>();
+        for (String tag : SUPPORTED_LOCALES) {
+            if (tag.isEmpty()) {
+                allEntries.add(new String[]{"", ru ? "Системный по умолчанию" : "System default"});
+            } else {
+                Locale loc = Locale.forLanguageTag(tag);
+                String nativeName = loc.getDisplayName(loc);
+                String localName = loc.getDisplayName(Locale.getDefault());
+                String label = (nativeName != null && !nativeName.isEmpty()) ? nativeName : tag;
+                if (localName != null && !localName.isEmpty() && !localName.equalsIgnoreCase(label)) {
+                    label = label + " / " + localName;
+                }
+                allEntries.add(new String[]{tag, label + " (" + tag + ")"});
+            }
+        }
+        final List<String[]> filtered = new ArrayList<>(allEntries);
+
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(pad, Math.round(8 * d), pad, 0);
+
+        EditText search = new EditText(activity);
+        search.setHint(ru ? "Поиск языка (ru, en, de, ar...)" : "Search language (en, ru, de, ar...)");
+        search.setTextColor(textColor);
+        search.setHintTextColor(subColor);
+        search.setSingleLine(true);
+        root.addView(search);
+
+        ListView lv = new ListView(activity);
+        BaseAdapter adapter = new BaseAdapter() {
+            @Override public int getCount() { return filtered.size(); }
+            @Override public Object getItem(int pos) { return filtered.get(pos); }
+            @Override public long getItemId(int pos) { return pos; }
+            @Override
+            public View getView(int pos, View convertView, ViewGroup parent) {
+                TextView tv = convertView instanceof TextView ? (TextView) convertView : new TextView(activity);
+                tv.setPadding(Math.round(8 * d), Math.round(12 * d), Math.round(8 * d), Math.round(12 * d));
+                tv.setTextColor(textColor);
+                tv.setTextSize(15f);
+                tv.setText(filtered.get(pos)[1]);
+                return tv;
+            }
+        };
+        lv.setAdapter(adapter);
+        root.addView(lv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.round(340 * d)
+        ));
+
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String q = s == null ? "" : s.toString().trim().toLowerCase(Locale.US);
+                filtered.clear();
+                for (String[] entry : allEntries) {
+                    if (q.isEmpty()
+                            || entry[0].toLowerCase(Locale.US).contains(q)
+                            || entry[1].toLowerCase(Locale.US).contains(q)) {
+                        filtered.add(entry);
+                    }
+                }
+                adapter.notifyDataSetChanged();
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+
+        final AlertDialog dlg = new AlertDialog.Builder(activity, dialogTheme)
+                .setTitle(ru ? "Язык приложения" : "App language")
+                .setView(root)
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .create();
+
+        lv.setOnItemClickListener((parent, view, position, id) -> {
+            String tag = filtered.get(position)[0];
+            dlg.dismiss();
+            applyAppLocaleTag(activity, tag);
+        });
+        dlg.show();
     }
 
     public static void populateFullPlayerMenu(Object toolbarObj, Activity activity) {

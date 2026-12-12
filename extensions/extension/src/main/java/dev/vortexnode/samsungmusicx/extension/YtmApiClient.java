@@ -183,15 +183,34 @@ public final class YtmApiClient {
         if (browseId.isEmpty()) {
             return new YtmPlaylistResult("YouTube Music", "", new ArrayList<>());
         }
-        JSONObject root = postBrowse(context, browseId, null, null);
+        if (browseId.startsWith("VLRD") || browseId.startsWith("RD")) {
+            String plId = browseId.startsWith("VL") ? browseId.substring(2) : browseId;
+            YtmPlaylistResult mixRes = fetchWatchPlaylist(context, plId);
+            if (!mixRes.tracks.isEmpty()) {
+                return mixRes;
+            }
+        }
+        JSONObject root = null;
+        try {
+            root = postBrowse(context, browseId, null, null);
+        } catch (IOException ignored) {
+        }
         if (root == null) {
-            return new YtmPlaylistResult("YouTube Music", "", new ArrayList<>());
+            String plId = browseId.startsWith("VL") ? browseId.substring(2) : browseId;
+            return fetchWatchPlaylist(context, plId);
         }
 
         String title = extractPlaylistTitle(root);
         String thumbUrl = extractPlaylistThumb(root);
         List<YtmItem> tracks = new ArrayList<>();
         collectTracksRecursive(root, tracks);
+        if (tracks.isEmpty()) {
+            String plId = browseId.startsWith("VL") ? browseId.substring(2) : browseId;
+            YtmPlaylistResult fallbackRes = fetchWatchPlaylist(context, plId);
+            if (!fallbackRes.tracks.isEmpty()) {
+                return fallbackRes;
+            }
+        }
 
         Set<String> seenTokens = new HashSet<>();
         String continuation = extractContinuationToken(root);
@@ -564,6 +583,11 @@ public final class YtmApiClient {
             JSONObject resp = header.optJSONObject("musicResponsiveHeaderRenderer");
             if (resp != null) {
                 String t = readRuns(resp.optJSONObject("title"));
+                if (!t.isEmpty()) return t;
+            }
+            JSONObject imm = header.optJSONObject("musicImmersiveHeaderRenderer");
+            if (imm != null) {
+                String t = readRuns(imm.optJSONObject("title"));
                 if (!t.isEmpty()) return t;
             }
         }
@@ -958,13 +982,17 @@ public final class YtmApiClient {
             } catch (Throwable ignored) {
             }
 
-            // Fallback to YouTube WEB notifications menu, filtering out non-music/tech/comment/stream items
-            JSONObject body = new JSONObject();
-            body.put("context", buildWebContextJson());
-            body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
-            JSONObject root = postWebInnerTube(context, YT_NOTIF_MENU_URL, body);
-            if (root != null) {
-                collectNotificationsRecursive(root, out, true);
+            // Fallback to YouTube Music New Releases so notifications stay 100% music-only
+            String[] ytmFeeds = new String[]{"FEmusic_new_releases_albums", "FEmusic_new_releases"};
+            for (String feedId : ytmFeeds) {
+                try {
+                    JSONObject nrRoot = postBrowse(context, feedId, null, null);
+                    if (nrRoot != null) {
+                        collectNotificationsRecursive(nrRoot, out, false);
+                        if (!out.isEmpty()) return out;
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         } catch (IOException ioe) {
             throw ioe;
@@ -1053,6 +1081,13 @@ public final class YtmApiClient {
                     out.add(new YtmNotification(item.title, item.subtitle, item.thumbUrl, item.browseId, item.videoId, true));
                 }
             }
+            JSONObject mtrir = o.optJSONObject("musicTwoRowItemRenderer");
+            if (mtrir != null) {
+                YtmItem item = parseTwoRowItem(mtrir);
+                if (item != null && !item.title.isEmpty() && (!item.browseId.isEmpty() || !item.videoId.isEmpty())) {
+                    out.add(new YtmNotification(item.title, item.subtitle, item.thumbUrl, item.browseId, item.videoId, true));
+                }
+            }
 
             JSONArray names = o.names();
             if (names != null) {
@@ -1067,6 +1102,32 @@ public final class YtmApiClient {
                 collectNotificationsRecursive(arr.opt(i), out, filterComments);
             }
         }
+    }
+
+    private static YtmPlaylistResult fetchWatchPlaylist(Context context, String playlistId) {
+        List<YtmItem> tracks = new ArrayList<>();
+        String title = "YouTube Music";
+        String thumb = "";
+        if (context == null || playlistId == null || playlistId.isEmpty()) {
+            return new YtmPlaylistResult(title, thumb, tracks);
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            body.put("playlistId", playlistId);
+            body.put("isAudioOnly", true);
+            body.put("enablePersistentPlaylistPanel", true);
+            JSONObject root = postInnerTube(context, API_BASE + "next?prettyPrint=false", body);
+            if (root != null) {
+                Set<String> seen = new HashSet<>();
+                collectRadioQueueRecursive(root, tracks, seen, 50);
+                if (!tracks.isEmpty()) {
+                    thumb = tracks.get(0).thumbUrl;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return new YtmPlaylistResult(title, thumb, tracks);
     }
 
     public static List<YtmItem> fetchRadioQueue(Context context, String seedVideoId) {

@@ -83,6 +83,7 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
     private TrackAdapter adapter;
     private YtmApiClient.YtmPlaylistResult currentResult;
     private String currentBrowseId = "";
+    private String currentInitialTitle = "";
     private String currentInitialThumb = "";
 
     // Floating pill Mini-Player views
@@ -149,6 +150,7 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         String initialTitle = getIntent().getStringExtra(EXTRA_TITLE);
         String initialThumb = getIntent().getStringExtra(EXTRA_THUMB_URL);
         currentBrowseId = browseId != null ? browseId : "";
+        currentInitialTitle = initialTitle != null ? initialTitle : "";
         currentInitialThumb = initialThumb != null ? initialThumb : "";
 
         FrameLayout outerRoot = new FrameLayout(this);
@@ -615,7 +617,8 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         boolean ru = isRu();
         progressBar.setVisibility(View.GONE);
         currentResult = res;
-        headerTitle.setText(res.title);
+        String displayTitle = (!res.title.isEmpty() && !"YouTube Music".equals(res.title)) ? res.title : (!currentInitialTitle.isEmpty() ? currentInitialTitle : res.title);
+        headerTitle.setText(displayTitle);
         String cover = !res.thumbUrl.isEmpty() ? res.thumbUrl : (initialThumb != null ? initialThumb : "");
         if (!cover.isEmpty()) {
             loadThumb(coverArtView, cover);
