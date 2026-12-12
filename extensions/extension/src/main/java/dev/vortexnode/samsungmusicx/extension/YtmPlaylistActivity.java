@@ -587,7 +587,19 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         boolean hasTracks = !res.tracks.isEmpty();
         playAllBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
         importBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < res.tracks.size(); i++) {
+            YtmApiClient.YtmItem t = res.tracks.get(i);
+            if (t.thumbUrl.isEmpty()) {
+                String fb = !cover.isEmpty() ? cover
+                        : (!t.videoId.isEmpty() ? "https://i.ytimg.com/vi/" + t.videoId + "/hqdefault.jpg" : "");
+                if (!fb.isEmpty()) {
+                    res.tracks.set(i, new YtmApiClient.YtmItem(
+                            t.title, t.subtitle, t.browseId, t.playlistId, t.videoId, fb));
+                }
+            }
+        }
         adapter.setItems(res.tracks);
+        YtmTrackStore.recordPlaylistTracks(this, currentBrowseId, res.tracks);
         if ("LM".equals(currentBrowseId) || "VLLM".equals(currentBrowseId)
                 || "FEmusic_liked_videos".equals(currentBrowseId)) {
             YtmTrackStore.mergeLikedVideos(this, res.tracks);

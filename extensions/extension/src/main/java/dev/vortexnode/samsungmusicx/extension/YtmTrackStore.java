@@ -34,6 +34,7 @@ public final class YtmTrackStore {
     private static final Map<Long, String> TRACK_VIDEO_MAP = new ConcurrentHashMap<>();
     private static final Map<Long, String> TRACK_THUMB_MAP = new ConcurrentHashMap<>();
     private static final Set<String> LIKED_VIDEO_IDS = ConcurrentHashMap.newKeySet();
+    private static final Map<String, Set<String>> PLAYLIST_VIDEO_MAP = new ConcurrentHashMap<>();
 
     private static volatile String lastError = "";
     private static volatile boolean preloaded = false;
@@ -116,7 +117,11 @@ public final class YtmTrackStore {
         if (item.videoId != null && !item.videoId.isEmpty()) {
             TRACK_VIDEO_MAP.put(id, item.videoId);
         }
-        String thumb = upgradeThumbUrl(item.thumbUrl);
+        String rawThumb = item.thumbUrl;
+                if ((rawThumb == null || rawThumb.isEmpty()) && !item.videoId.isEmpty()) {
+                    rawThumb = "https://i.ytimg.com/vi/" + item.videoId + "/hqdefault.jpg";
+                }
+                String thumb = upgradeThumbUrl(rawThumb);
         if (!thumb.isEmpty()) {
             TRACK_THUMB_MAP.put(id, thumb);
         }
@@ -616,6 +621,85 @@ public final class YtmTrackStore {
             app.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE)
                     .edit()
                     .putStringSet(KEY_LIKED_VIDEOS, new HashSet<>(LIKED_VIDEO_IDS))
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean hasPlaylistCache(Context context, String browseId) {
+        if (browseId == null || browseId.isEmpty()) return false;
+        if (PLAYLIST_VIDEO_MAP.containsKey(browseId)) return true;
+        Context app = context != null ? context.getApplicationContext() : storeAppContext;
+        if (app == null) return false;
+        try {
+            SharedPreferences prefs = app.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE);
+            return prefs.contains("pl_tracks_" + browseId);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isVideoInPlaylist(Context context, String browseId, String videoId) {
+        if (browseId == null || browseId.isEmpty() || videoId == null || videoId.isEmpty()) {
+            return false;
+        }
+        if ("LM".equals(browseId) || "VLLM".equals(browseId) || "FEmusic_liked_videos".equals(browseId)) {
+            if (isVideoLiked(context, videoId)) return true;
+        }
+        Set<String> set = getOrLoadPlaylistSet(context, browseId);
+        return set != null && set.contains(videoId);
+    }
+
+    public static void recordPlaylistTracks(Context context, String browseId, List<YtmApiClient.YtmItem> tracks) {
+        if (browseId == null || browseId.isEmpty() || tracks == null) return;
+        Set<String> set = ConcurrentHashMap.newKeySet();
+        for (YtmApiClient.YtmItem t : tracks) {
+            if (t != null && !t.videoId.isEmpty()) {
+                set.add(t.videoId);
+            }
+        }
+        PLAYLIST_VIDEO_MAP.put(browseId, set);
+        persistPlaylistSet(context, browseId, set);
+    }
+
+    public static void addVideoToPlaylistCache(Context context, String browseId, String videoId) {
+        if (browseId == null || browseId.isEmpty() || videoId == null || videoId.isEmpty()) return;
+        Set<String> set = getOrLoadPlaylistSet(context, browseId);
+        if (set == null) {
+            set = ConcurrentHashMap.newKeySet();
+            PLAYLIST_VIDEO_MAP.put(browseId, set);
+        }
+        if (set.add(videoId)) {
+            persistPlaylistSet(context, browseId, set);
+        }
+    }
+
+    private static Set<String> getOrLoadPlaylistSet(Context context, String browseId) {
+        Set<String> cached = PLAYLIST_VIDEO_MAP.get(browseId);
+        if (cached != null) return cached;
+        Context app = context != null ? context.getApplicationContext() : storeAppContext;
+        if (app == null) return null;
+        try {
+            SharedPreferences prefs = app.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE);
+            Set<String> saved = prefs.getStringSet("pl_tracks_" + browseId, null);
+            if (saved != null) {
+                Set<String> set = ConcurrentHashMap.newKeySet();
+                set.addAll(saved);
+                PLAYLIST_VIDEO_MAP.put(browseId, set);
+                return set;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void persistPlaylistSet(Context context, String browseId, Set<String> set) {
+        Context app = context != null ? context.getApplicationContext() : storeAppContext;
+        if (app == null) return;
+        try {
+            app.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putStringSet("pl_tracks_" + browseId, new HashSet<>(set))
                     .apply();
         } catch (Throwable ignored) {
         }

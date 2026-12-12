@@ -434,6 +434,44 @@ val ytMusicHomePatch = bytecodePatch(
             throw PatchException("Failed to hook Full Player ViewPager art loader")
         }
 
+        // 9c. Load direct YouTube thumbnail URL in Lockscreen & ImageView helper (streaming/c.f0)
+        val streamingHelperClass = mutableClassDefBy("Lcom/samsung/android/app/music/repository/player/streaming/c;")
+        val f0Method = streamingHelperClass.methods.firstOrNull { method ->
+            method.name == "f0" &&
+                method.parameterTypes.size == 6 &&
+                method.parameterTypes[0].toString() == "Landroid/widget/ImageView;"
+        } ?: throw PatchException("Could not find streaming/c.f0(ImageView, ...)")
+        val f0Insns = f0Method.instructions.toList()
+        var f0Hooked = 0
+        for (i in f0Insns.indices.reversed()) {
+            val insn = f0Insns[i]
+            if (insn.opcode != Opcode.INVOKE_STATIC) continue
+            val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+            if (ref.definingClass != "Lcom/samsung/android/app/music/repository/player/streaming/c;" ||
+                ref.name != "d0"
+            ) {
+                continue
+            }
+            if (i + 1 >= f0Insns.size || f0Insns[i + 1].opcode != Opcode.MOVE_RESULT_OBJECT) continue
+            val builderReg = "v${(f0Insns[i + 1] as OneRegisterInstruction).registerA}"
+            f0Method.addInstructions(
+                i + 2,
+                """
+                invoke-static { p2, p3 }, $YTM_BRIDGE->getTrackThumbUrl(J)Ljava/lang/String;
+                move-result-object v0
+                if-eqz v0, :cond_ytm_f0_skip_$f0Hooked
+                invoke-static { $builderReg, v0 }, Lcom/samsung/android/app/music/repository/player/streaming/c;->h0(Lcom/bumptech/glide/n;Ljava/lang/String;)Lcom/bumptech/glide/n;
+                move-result-object $builderReg
+                :cond_ytm_f0_skip_$f0Hooked
+                nop
+                """.trimIndent(),
+            )
+            f0Hooked++
+        }
+        if (f0Hooked == 0) {
+            throw PatchException("Failed to hook streaming/c.f0 for Lockscreen artwork")
+        }
+
         // 10. Load direct YouTube thumbnail URL in Mini-Player (player/miniplayer/h)
         val miniPlayerArtClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/miniplayer/h;")
         var miniArtHooked = false

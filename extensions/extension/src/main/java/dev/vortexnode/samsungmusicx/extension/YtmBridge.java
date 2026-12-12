@@ -293,17 +293,17 @@ public final class YtmBridge {
         final String bId = returnBrowseId;
         final String title = returnTitle;
         final String thumb = returnThumb;
-        MAIN_HANDLER.postDelayed(() -> {
-            try {
-                if (activity.isFinishing() || activity.isDestroyed()) return;
-                Intent intent = new Intent(activity, YtmPlaylistActivity.class);
-                intent.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, bId);
-                intent.putExtra(YtmPlaylistActivity.EXTRA_TITLE, title);
-                intent.putExtra(YtmPlaylistActivity.EXTRA_THUMB_URL, thumb);
-                activity.startActivity(intent);
-            } catch (Throwable ignored) {
-            }
-        }, 80L);
+        try {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            Intent intent = new Intent(activity, YtmPlaylistActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            intent.putExtra(YtmPlaylistActivity.EXTRA_BROWSE_ID, bId);
+            intent.putExtra(YtmPlaylistActivity.EXTRA_TITLE, title);
+            intent.putExtra(YtmPlaylistActivity.EXTRA_THUMB_URL, thumb);
+            activity.startActivity(intent);
+            activity.overridePendingTransition(0, 0);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static boolean resolveIsFavorite(boolean localFav, long trackId) {
@@ -447,7 +447,23 @@ public final class YtmBridge {
                             col.addView(subView);
 
                             row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                            TextView badge = new TextView(activity);
+                            badge.setText("✓");
+                            badge.setTextColor(Color.WHITE);
+                            badge.setTextSize(13f);
+                            badge.setTypeface(null, Typeface.BOLD);
+                            badge.setGravity(Gravity.CENTER);
+                            GradientDrawable badgeBg = new GradientDrawable();
+                            badgeBg.setColor(Color.parseColor("#FF0033"));
+                            badgeBg.setCornerRadius(Math.round(12 * density));
+                            badge.setBackground(badgeBg);
+                            int bSz = Math.round(24 * density);
+                            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(bSz, bSz);
+                            bLp.leftMargin = Math.round(10 * density);
+                            row.addView(badge, bLp);
                         }
+                        TextView badgeView = (TextView) row.getChildAt(2);
 
                         if (position < finalPlaylists.size()) {
                             YtmApiClient.YtmItem pl = finalPlaylists.get(position);
@@ -476,11 +492,14 @@ public final class YtmBridge {
                             } else {
                                 icon.setImageDrawable(null);
                             }
+                            boolean inPl = YtmTrackStore.isVideoInPlaylist(activity, pl.browseId, videoId);
+                            badgeView.setVisibility(inPl ? View.VISIBLE : View.GONE);
                         } else {
                             titleView.setText(ru ? "Локальные плейлисты" : "Local playlists");
                             subView.setText("Samsung Music");
                             icon.setTag(null);
                             icon.setImageResource(android.R.drawable.ic_menu_add);
+                            badgeView.setVisibility(View.GONE);
                         }
                         return row;
                     }
@@ -494,6 +513,9 @@ public final class YtmBridge {
                                 BG_EXEC.execute(() -> {
                                     try {
                                         boolean ok = YtmApiClient.addVideoToPlaylist(activity, target.browseId, videoId);
+                                        if (ok) {
+                                            YtmTrackStore.addVideoToPlaylistCache(activity, target.browseId, videoId);
+                                        }
                                         showShortToast(
                                                 activity,
                                                 ok
@@ -509,6 +531,22 @@ public final class YtmBridge {
                             }
                         })
                         .show();
+
+                BG_EXEC.execute(() -> {
+                    for (YtmApiClient.YtmItem pl : finalPlaylists) {
+                        if (activity.isFinishing() || activity.isDestroyed()) break;
+                        if (!YtmTrackStore.hasPlaylistCache(activity, pl.browseId)) {
+                            try {
+                                YtmApiClient.YtmPlaylistResult res = YtmApiClient.fetchPlaylistOrAlbum(activity, pl.browseId);
+                                if (res != null && res.tracks != null) {
+                                    YtmTrackStore.recordPlaylistTracks(activity, pl.browseId, res.tracks);
+                                    MAIN_HANDLER.post(playlistAdapter::notifyDataSetChanged);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                });
             });
         });
         return true;
