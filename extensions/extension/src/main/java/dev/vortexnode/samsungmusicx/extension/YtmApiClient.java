@@ -1155,12 +1155,12 @@ public final class YtmApiClient {
         List<YtmNotification> out = new ArrayList<>();
         if (context == null || !YtmAuthStore.isLoggedIn(context)) return out;
         try {
-            // 1. Collect user's YouTube Music followed/library artists & channel IDs
+            // 1. Collect user's YouTube Music followed/library artists & channel IDs (no FEmusic_home noise)
             Set<String> musicArtists = new HashSet<>();
             Set<String> musicChannels = new HashSet<>();
             collectUserMusicArtists(context, musicArtists, musicChannels);
 
-            // 2. Fetch personal inbox from WEB FEnotifications_inbox (paginated up to 5 pages)
+            // 2. Fetch personal inbox from WEB FEnotifications_inbox (paginated up to 8 pages)
             List<YtmNotification> rawInbox = new ArrayList<>();
             Set<String> seenKeys = new HashSet<>();
             try {
@@ -1174,7 +1174,7 @@ public final class YtmApiClient {
                     String cont = extractContinuationToken(webInboxRoot);
                     int pages = 0;
                     Set<String> seenCont = new HashSet<>();
-                    while (cont != null && !cont.isEmpty() && !seenCont.contains(cont) && pages < 5 && rawInbox.size() < 80) {
+                    while (cont != null && !cont.isEmpty() && !seenCont.contains(cont) && pages < 8 && rawInbox.size() < 100) {
                         seenCont.add(cont);
                         pages++;
                         JSONObject nextBody = new JSONObject();
@@ -1192,41 +1192,11 @@ public final class YtmApiClient {
             } catch (Throwable ignored) {
             }
 
-            // 3. Also check get_notification_menu if inbox returned fewer than 15 music items
-            if (rawInbox.size() < 15) {
-                try {
-                    JSONObject body = new JSONObject();
-                    body.put("context", buildWebContextJson());
-                    body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
-                    JSONObject root = postWebInnerTube(context, YT_NOTIF_MENU_URL, body);
-                    if (root != null) {
-                        collectNotificationsFiltered(root, rawInbox, seenKeys, musicArtists, musicChannels, true);
-                        String cont = extractContinuationToken(root);
-                        int pages = 0;
-                        Set<String> seenCont = new HashSet<>();
-                        while (cont != null && !cont.isEmpty() && !seenCont.contains(cont) && pages < 3 && rawInbox.size() < 60) {
-                            seenCont.add(cont);
-                            pages++;
-                            JSONObject nextBody = new JSONObject();
-                            nextBody.put("context", buildWebContextJson());
-                            nextBody.put("continuation", cont);
-                            JSONObject nextRoot = postWebInnerTube(context, YT_NOTIF_MENU_URL, nextBody);
-                            if (nextRoot == null) break;
-                            int before = rawInbox.size();
-                            collectNotificationsFiltered(nextRoot, rawInbox, seenKeys, musicArtists, musicChannels, true);
-                            if (rawInbox.size() == before) break;
-                            cont = extractContinuationToken(nextRoot);
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
             if (!rawInbox.isEmpty()) {
                 return rawInbox;
             }
 
-            // 4. Last resort if user has zero music notifications at all: YouTube Music New Releases
+            // 3. Fallback if user has zero music notifications in FEnotifications_inbox: YouTube Music New Releases
             String[] ytmFeeds = new String[]{"FEmusic_new_releases_albums", "FEmusic_new_releases"};
             for (String feedId : ytmFeeds) {
                 try {
@@ -1248,8 +1218,7 @@ public final class YtmApiClient {
         String[] endpoints = new String[]{
                 "FEmusic_library_corpus_artists",
                 "FEmusic_library_corpus_track_artists",
-                "FEmusic_liked_albums",
-                "FEmusic_home"
+                "FEmusic_liked_albums"
         };
         for (String ep : endpoints) {
             try {
@@ -1278,18 +1247,19 @@ public final class YtmApiClient {
             if (mrlir != null) {
                 YtmItem it = parseResponsiveItem(mrlir);
                 if (it != null) {
-                    addArtistCandidate(it.title, artistNames);
-                    if (it.browseId.startsWith("UC")) channelIds.add(it.browseId);
-                    if (it.browseId.startsWith("MPLAUC")) channelIds.add(it.browseId.substring(4));
-                }
-            }
-            JSONObject be = o.optJSONObject("browseEndpoint");
-            if (be != null) {
-                String bid = be.optString("browseId", "").trim();
-                if (bid.startsWith("UC")) {
-                    channelIds.add(bid);
-                } else if (bid.startsWith("MPLAUC")) {
-                    channelIds.add(bid.substring(4));
+                    if (it.browseId.startsWith("UC")) {
+                        channelIds.add(it.browseId);
+                        addArtistCandidate(it.title, artistNames);
+                    } else if (it.browseId.startsWith("MPLAUC")) {
+                        channelIds.add(it.browseId.substring(4));
+                        addArtistCandidate(it.title, artistNames);
+                    }
+                    if (!it.subtitle.isEmpty()) {
+                        String[] parts = it.subtitle.split("•");
+                        for (String part : parts) {
+                            addArtistCandidate(part, artistNames);
+                        }
+                    }
                 }
             }
             JSONObject mtrir = o.optJSONObject("musicTwoRowItemRenderer");
@@ -1303,13 +1273,7 @@ public final class YtmApiClient {
                     if (!it.subtitle.isEmpty()) {
                         String[] parts = it.subtitle.split("•");
                         for (String part : parts) {
-                            String p = part.trim();
-                            if (!p.isEmpty() && !p.equalsIgnoreCase("Альбом") && !p.equalsIgnoreCase("Сингл")
-                                    && !p.equalsIgnoreCase("Album") && !p.equalsIgnoreCase("Single")
-                                    && !p.equalsIgnoreCase("EP") && !p.equalsIgnoreCase("Плейлист")
-                                    && !p.equalsIgnoreCase("Playlist") && !p.matches("^\\d{4}$")) {
-                                addArtistCandidate(p, artistNames);
-                            }
+                            addArtistCandidate(part, artistNames);
                         }
                     }
                 }
@@ -1330,13 +1294,18 @@ public final class YtmApiClient {
 
     private static void addArtistCandidate(String raw, Set<String> out) {
         if (raw == null) return;
-        String[] splits = raw.split("[,&]");
-        for (String s : splits) {
-            String clean = s.trim().toLowerCase(Locale.US);
-            if (clean.length() >= 3 && !clean.equals("youtube music") && !clean.equals("various artists")) {
-                out.add(clean);
-            }
+        String clean = raw.trim().toLowerCase(Locale.US);
+        if (clean.length() < 3) return;
+        if (clean.matches("^\d{4}$") || clean.matches("^\d+.*")) return;
+        if (clean.equals("альбом") || clean.equals("сингл") || clean.equals("album")
+                || clean.equals("single") || clean.equals("ep") || clean.equals("плейлист")
+                || clean.equals("playlist") || clean.equals("youtube music")
+                || clean.equals("various artists") || clean.equals("new")
+                || clean.equals("mix") || clean.equals("live") || clean.equals("music")
+                || clean.equals("исполнитель") || clean.equals("artist")) {
+            return;
         }
+        out.add(clean);
     }
 
     private static boolean isCommentOrSocialSpam(String msg) {
@@ -1356,6 +1325,29 @@ public final class YtmApiClient {
                 || lower.contains("your comment");
     }
 
+    private static String extractNotificationActor(String msg) {
+        if (msg == null) return "";
+        int q1 = msg.indexOf('"');
+        if (q1 >= 0) {
+            int q2 = msg.indexOf('"', q1 + 1);
+            if (q2 > q1 + 1) {
+                return msg.substring(q1 + 1, q2).trim().toLowerCase(Locale.US);
+            }
+        }
+        int colon = msg.indexOf(':');
+        if (colon > 1 && colon < 60) {
+            String prefix = msg.substring(0, colon).trim().toLowerCase(Locale.US);
+            prefix = prefix.replace("uploaded a short", "")
+                    .replace("uploaded", "")
+                    .replace("posted", "")
+                    .replace("новое видео на канале", "")
+                    .replace("на канале", "")
+                    .trim();
+            if (!prefix.isEmpty()) return prefix;
+        }
+        return "";
+    }
+
     private static boolean isMusicNotification(String msg, String browseId, String foundChannelId,
                                                Set<String> musicArtists, Set<String> musicChannels) {
         if (browseId != null) {
@@ -1373,22 +1365,17 @@ public final class YtmApiClient {
                 "music recap", "новый альбом", "новый сингл", "новый трек", "новый клип", "новый ep",
                 "ремикс для вас", "создал плейлист", "new album", "new single", "new track", "new ep",
                 "remix for you", "created a playlist", "official audio", "official music video",
-                "lyric video", "visualizer", " - topic", "премьера клипа", "слушайте новый",
-                "youtube music"
+                "lyric video", "visualizer", " - topic", "премьера клипа", "youtube music"
         };
         for (String m : markers) {
             if (lower.contains(m)) return true;
         }
-        for (String artist : musicArtists) {
-            int pos = lower.indexOf(artist);
-            while (pos >= 0) {
-                boolean leftOk = (pos == 0) || !Character.isLetterOrDigit(lower.charAt(pos - 1));
-                int end = pos + artist.length();
-                boolean rightOk = (end >= lower.length()) || !Character.isLetterOrDigit(lower.charAt(end));
-                if (leftOk && rightOk) {
+        String actor = extractNotificationActor(msg);
+        if (!actor.isEmpty()) {
+            for (String artist : musicArtists) {
+                if (actor.equals(artist) || actor.equals(artist + " - topic")) {
                     return true;
                 }
-                pos = lower.indexOf(artist, pos + 1);
             }
         }
         return false;

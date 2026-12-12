@@ -179,14 +179,6 @@ public final class YtmSearchActivity extends Activity {
         if (w != null) {
             w.setStatusBarColor(pal.bg);
             w.setNavigationBarColor(pal.bg);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                WindowInsetsController ctrl = w.getInsetsController();
-                if (ctrl != null) {
-                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                    ctrl.setSystemBarsAppearance(dark ? 0 : mask, mask);
-                }
-            }
         }
 
         String initQuery = getIntent().getStringExtra(EXTRA_QUERY);
@@ -500,6 +492,21 @@ public final class YtmSearchActivity extends Activity {
         });
 
         setContentView(root);
+        try {
+            Window w2 = getWindow();
+            if (w2 != null) {
+                w2.getDecorView();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsController ctrl = w2.getInsetsController();
+                    if (ctrl != null) {
+                        int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        ctrl.setSystemBarsAppearance(dark ? 0 : mask, mask);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         updateModeUI();
         updateFilterChipsUI();
 

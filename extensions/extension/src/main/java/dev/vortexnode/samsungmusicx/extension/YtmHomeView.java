@@ -982,6 +982,27 @@ public final class YtmHomeView {
             return false;
         });
 
+        final View blurTarget = (context instanceof android.app.Activity)
+                ? ((android.app.Activity) context).getWindow().getDecorView()
+                : null;
+        if (blurTarget != null && Build.VERSION.SDK_INT >= 31) {
+            try {
+                Class<?> reClass = Class.forName("android.graphics.RenderEffect");
+                Object effect = reClass.getMethod(
+                        "createBlurEffect", float.class, float.class, android.graphics.Shader.TileMode.class)
+                        .invoke(null, 22f, 22f, android.graphics.Shader.TileMode.CLAMP);
+                View.class.getMethod("setRenderEffect", reClass).invoke(blurTarget, effect);
+            } catch (Throwable ignored) {
+            }
+            dlg.setOnDismissListener(d -> {
+                try {
+                    Class<?> reClass = Class.forName("android.graphics.RenderEffect");
+                    View.class.getMethod("setRenderEffect", reClass).invoke(blurTarget, (Object) null);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+
         dlg.show();
 
         Window w = dlg.getWindow();
@@ -989,13 +1010,13 @@ public final class YtmHomeView {
             w.setGravity(Gravity.CENTER);
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             WindowManager.LayoutParams lp = w.getAttributes();
-            lp.dimAmount = 0.55f;
+            lp.dimAmount = 0.50f;
             lp.gravity = Gravity.CENTER;
             if (Build.VERSION.SDK_INT >= 31) {
                 try {
-                    w.addFlags(0x00000004); // WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    lp.flags |= 0x00000004; // WindowManager.LayoutParams.FLAG_BLUR_BEHIND
                     WindowManager.LayoutParams.class.getMethod("setBlurBehindRadius", int.class)
-                            .invoke(lp, dp(context, 22));
+                            .invoke(lp, dp(context, 24));
                 } catch (Throwable ignored) {
                 }
             }
