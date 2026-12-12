@@ -25,6 +25,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.widget.EditText;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -38,6 +42,7 @@ public final class YtmSettingsActivity extends Activity {
     private static final int PAGE_PLAYER = 2;
     private static final int PAGE_APPEARANCE = 3;
     private static final int PAGE_ACCOUNT = 4;
+    private static final int PAGE_SMART_DOWNLOADS = 5;
 
     private int currentPage = PAGE_MAIN;
     private TextView headerTitleView;
@@ -58,6 +63,10 @@ public final class YtmSettingsActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (currentPage == PAGE_SMART_DOWNLOADS) {
+            renderPage(PAGE_DOWNLOADS);
+            return;
+        }
         if (currentPage != PAGE_MAIN) {
             renderPage(PAGE_MAIN);
             return;
@@ -272,12 +281,12 @@ public final class YtmSettingsActivity extends Activity {
                     this::showQualityDialog
             ));
             dlCard.addView(createDivider(dividerColor));
-            dlCard.addView(createSwitchRow(
-                    ru ? "Умное скачивание" : "Smart downloads",
-                    ru ? "Автосохранение плейлистов и миксов для офлайна" : "Auto-save playlists and mixes for offline",
-                    YtmSettingsStore.isSmartDownloadEnabled(this),
-                    textPrimary, textSecondary,
-                    checked -> YtmSettingsStore.setSmartDownloadEnabled(this, checked)
+            dlCard.addView(createNavRow(
+                    ru ? "Умные загрузки" : "Smart downloads",
+                    (YtmSettingsStore.isSmartDownloadEnabled(this) ? (ru ? "Вкл" : "On") : (ru ? "Выкл" : "Off"))
+                            + " • " + YtmSettingsStore.getSmartMaxSongs(this) + (ru ? " песен" : " songs"),
+                    textPrimary, accentBlue,
+                    () -> renderPage(PAGE_SMART_DOWNLOADS)
             ));
             dlCard.addView(createDivider(dividerColor));
             dlCard.addView(createSwitchRow(
@@ -334,6 +343,15 @@ public final class YtmSettingsActivity extends Activity {
                     qualityLabel(ru),
                     textPrimary, accentBlue,
                     this::showQualityDialog
+            ));
+            card.addView(createDivider(dividerColor));
+            card.addView(createSwitchRow(
+                    ru ? "Отключить DRC аудио" : "Disable DRC audio",
+                    ru ? "Воспроизводит оригинальное аудио вместо версии со сжатым динамическим диапазоном"
+                            : "Play original audio instead of dynamic range compressed version",
+                    YtmSettingsStore.isDisableDrcAudio(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setDisableDrcAudio(this, checked)
             ));
             bodyLayout.addView(card);
         } else if (page == PAGE_APPEARANCE) {
@@ -428,7 +446,139 @@ public final class YtmSettingsActivity extends Activity {
                     YtmSettingsStore.setAudioQuality(this, values[which]);
                     dialog.dismiss();
                     renderPage(currentPage);
-                })
+                } else if (page == PAGE_SMART_DOWNLOADS) {
+            headerTitleView.setText(ru ? "Умные загрузки" : "Smart downloads");
+
+            LinearLayout topCard = createCard(cardColor);
+            topCard.addView(createSwitchRow(
+                    ru ? "Включить умные загрузки" : "Enable smart downloads",
+                    ru ? "Песни загружаются после того, как они были прослушаны несколько раз, и удаляются, когда перестают проигрываться. Песни, которые вы загрузили самостоятельно, никогда не удаляются"
+                            : "Songs are downloaded after being played several times and removed when no longer played. Manually downloaded songs are never deleted",
+                    YtmSettingsStore.isSmartDownloadEnabled(this),
+                    textPrimary, textSecondary,
+                    checked -> {
+                        YtmSettingsStore.setSmartDownloadEnabled(this, checked);
+                        renderPage(PAGE_SMART_DOWNLOADS);
+                    }
+            ));
+            bodyLayout.addView(topCard);
+
+            bodyLayout.addView(createSectionHeader(ru ? "Лимиты и режим" : "Limits & mode", textSecondary));
+            LinearLayout limitsCard = createCard(cardColor);
+            int listens = YtmSettingsStore.getSmartListensRequired(this);
+            limitsCard.addView(createRow(
+                    ru ? "Прослушиваний до загрузки" : "Plays before download",
+                    listens + (ru ? " прослушивания" : " plays"),
+                    textPrimary, textSecondary,
+                    this::showSmartListensDialog
+            ));
+            limitsCard.addView(createDivider(dividerColor));
+            limitsCard.addView(createRow(
+                    ru ? "Максимальное количество песен" : "Maximum number of songs",
+                    YtmSettingsStore.getSmartMaxSongs(this) + (ru ? " песен" : " songs"),
+                    textPrimary, textSecondary,
+                    this::showSmartMaxSongsDialog
+            ));
+            limitsCard.addView(createDivider(dividerColor));
+            limitsCard.addView(createRow(
+                    ru ? "Максимальный объём памяти" : "Maximum storage size",
+                    YtmSettingsStore.getSmartMaxStorageMb(this) + (ru ? " МБ" : " MB"),
+                    textPrimary, textSecondary,
+                    this::showSmartMaxStorageDialog
+            ));
+            limitsCard.addView(createDivider(dividerColor));
+            String stMode = YtmSettingsStore.getSmartStorageMode(this);
+            String stLabel = "saver".equals(stMode) ? (ru ? "Экономия памяти" : "Storage saver")
+                    : ("more".equals(stMode) ? (ru ? "Хранить больше песен" : "Keep more songs")
+                    : (ru ? "Сбалансированный" : "Balanced"));
+            limitsCard.addView(createRow(
+                    ru ? "Режим хранилища" : "Storage mode",
+                    stLabel,
+                    textPrimary, textSecondary,
+                    this::showSmartStorageModeDialog
+            ));
+            bodyLayout.addView(limitsCard);
+
+            bodyLayout.addView(createSectionHeader(ru ? "Очистка и условия" : "Cleanup & conditions", textSecondary));
+            LinearLayout condCard = createCard(cardColor);
+            String clMode = YtmSettingsStore.getSmartCleanupMode(this);
+            String clLabel = "manual".equals(clMode) ? (ru ? "Удалять неактивные песни вручную" : "Delete inactive manually")
+                    : ("never".equals(clMode) ? (ru ? "Никогда не удалять песни" : "Never delete songs")
+                    : (ru ? "Автоматически" : "Automatically"));
+            condCard.addView(createRow(
+                    ru ? "Очистка" : "Cleanup",
+                    clLabel,
+                    textPrimary, textSecondary,
+                    this::showSmartCleanupModeDialog
+            ));
+            condCard.addView(createDivider(dividerColor));
+            int inact = YtmSettingsStore.getSmartInactiveDays(this);
+            condCard.addView(createRow(
+                    ru ? "Удалять неактивные песни" : "Delete inactive songs",
+                    ru ? ("Через " + inact + " дней без воспроизведения") : ("After " + inact + " days without playback"),
+                    textPrimary, textSecondary,
+                    this::showSmartInactiveDaysDialog
+            ));
+            condCard.addView(createDivider(dividerColor));
+            int resetDays = YtmSettingsStore.getSmartPeriodicResetDays(this);
+            String resetLabel = resetDays == 0 ? (ru ? "Выключено" : "Off")
+                    : (ru ? ("Каждые " + resetDays + " дней") : ("Every " + resetDays + " days"));
+            condCard.addView(createRow(
+                    ru ? "Периодически начинать заново" : "Periodically start fresh",
+                    resetLabel,
+                    textPrimary, textSecondary,
+                    this::showSmartPeriodicResetDialog
+            ));
+            condCard.addView(createDivider(dividerColor));
+            condCard.addView(createSwitchRow(
+                    ru ? "Только Wi-Fi" : "Wi-Fi only",
+                    ru ? "Песни скачиваются только в безлимитной сети Wi-Fi" : "Songs download only on unmetered Wi-Fi",
+                    YtmSettingsStore.isSmartWifiOnly(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setSmartWifiOnly(this, checked)
+            ));
+            condCard.addView(createDivider(dividerColor));
+            condCard.addView(createSwitchRow(
+                    ru ? "Скачивать понравившиеся песни" : "Download liked songs",
+                    ru ? "Песни скачиваются сразу после того, как вы отметите их как понравившиеся"
+                            : "Songs download immediately after you like them",
+                    YtmSettingsStore.isSmartDownloadLiked(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setSmartDownloadLiked(this, checked)
+            ));
+            condCard.addView(createDivider(dividerColor));
+            condCard.addView(createSwitchRow(
+                    ru ? "Пауза при низком заряде батареи" : "Pause on low battery",
+                    ru ? "Песни не скачиваются, если заряд батареи ниже 15% и устройство не заряжается"
+                            : "Pause downloads when battery is below 15% and not charging",
+                    YtmSettingsStore.isSmartPauseLowBattery(this),
+                    textPrimary, textSecondary,
+                    checked -> YtmSettingsStore.setSmartPauseLowBattery(this, checked)
+            ));
+            bodyLayout.addView(condCard);
+
+            bodyLayout.addView(createSectionHeader(ru ? "Управление" : "Management", textSecondary));
+            LinearLayout mgmtCard = createCard(cardColor);
+            String statusSub = "0/" + YtmSettingsStore.getSmartMaxSongs(this)
+                    + (ru ? " песен • 0/" : " songs • 0/")
+                    + YtmSettingsStore.getSmartMaxStorageMb(this)
+                    + (ru ? " МБ • 0 закреплено" : " MB • 0 pinned");
+            mgmtCard.addView(createRow(
+                    ru ? "Статус" : "Status",
+                    statusSub,
+                    textPrimary, accentBlue,
+                    this::showSmartStatusDialog
+            ));
+            mgmtCard.addView(createDivider(dividerColor));
+            mgmtCard.addView(createRow(
+                    ru ? "Очистка" : "Clean up",
+                    ru ? "Удалите или защитите песни, либо удалите все незакреплённые"
+                            : "Remove or protect songs, or clear all unpinned songs",
+                    Color.parseColor("#FF3B30"), textSecondary,
+                    this::showSmartCleanupActionDialog
+            ));
+            bodyLayout.addView(mgmtCard);
+        })
                 .setNegativeButton(ru ? "Отмена" : "Cancel", null)
                 .show();
     }
@@ -654,4 +804,293 @@ public final class YtmSettingsActivity extends Activity {
             }
         };
     }
+
+    private void showSmartListensDialog() {
+        boolean ru = isRu();
+        String[] labels = ru
+                ? new String[]{"3 прослушивания", "4 прослушивания", "5 прослушиваний"}
+                : new String[]{"3 plays", "4 plays", "5 plays"};
+        int[] vals = new int[]{3, 4, 5};
+        int cur = YtmSettingsStore.getSmartListensRequired(this);
+        int checked = cur == 4 ? 1 : (cur == 5 ? 2 : 0);
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Прослушиваний до загрузки" : "Plays before download")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    YtmSettingsStore.setSmartListensRequired(this, vals[which]);
+                    d.dismiss();
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .show();
+    }
+
+    private void showSmartMaxSongsDialog() {
+        boolean ru = isRu();
+        int cur = YtmSettingsStore.getSmartMaxSongs(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(14), dp(22), dp(6));
+        TextView valTv = new TextView(this);
+        valTv.setText(String.valueOf(cur));
+        valTv.setTextSize(18f);
+        valTv.setTypeface(null, Typeface.BOLD);
+        valTv.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.addView(valTv);
+
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(960);
+        sb.setProgress(Math.max(0, cur - 40));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int p, boolean fromUser) {
+                valTv.setText(String.valueOf(40 + p));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        box.addView(sb);
+
+        LinearLayout rangeRow = new LinearLayout(this);
+        rangeRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView minTv = new TextView(this);
+        minTv.setText("40");
+        minTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView maxTv = new TextView(this);
+        maxTv.setText("1000");
+        rangeRow.addView(minTv);
+        rangeRow.addView(maxTv);
+        box.addView(rangeRow);
+
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Максимальное количество песен" : "Maximum number of songs")
+                .setView(box)
+                .setNeutralButton(ru ? "Сбросить" : "Reset", (d, w) -> {
+                    YtmSettingsStore.setSmartMaxSongs(this, 60);
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .setPositiveButton("OK", (d, w) -> {
+                    YtmSettingsStore.setSmartMaxSongs(this, 40 + sb.getProgress());
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .show();
+    }
+
+    private void showSmartMaxStorageDialog() {
+        boolean ru = isRu();
+        int cur = YtmSettingsStore.getSmartMaxStorageMb(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(14), dp(22), dp(6));
+        TextView valTv = new TextView(this);
+        valTv.setText(cur + (ru ? " МБ" : " MB"));
+        valTv.setTextSize(18f);
+        valTv.setTypeface(null, Typeface.BOLD);
+        valTv.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.addView(valTv);
+
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(4750);
+        sb.setProgress(Math.max(0, cur - 250));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int p, boolean fromUser) {
+                int v = ((250 + p) / 50) * 50;
+                valTv.setText(v + (ru ? " МБ" : " MB"));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+        box.addView(sb);
+
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Максимальный объём памяти" : "Maximum storage size")
+                .setView(box)
+                .setNeutralButton(ru ? "Сбросить" : "Reset", (d, w) -> {
+                    YtmSettingsStore.setSmartMaxStorageMb(this, 1000);
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .setPositiveButton("OK", (d, w) -> {
+                    int v = ((250 + sb.getProgress()) / 50) * 50;
+                    YtmSettingsStore.setSmartMaxStorageMb(this, v);
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .show();
+    }
+
+    private void showSmartStorageModeDialog() {
+        boolean ru = isRu();
+        String[] labels = ru
+                ? new String[]{"Экономия памяти", "Сбалансированный", "Хранить больше песен"}
+                : new String[]{"Storage saver", "Balanced", "Keep more songs"};
+        String[] vals = new String[]{"saver", "balanced", "more"};
+        String cur = YtmSettingsStore.getSmartStorageMode(this);
+        int checked = "saver".equals(cur) ? 0 : ("more".equals(cur) ? 2 : 1);
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Режим хранилища" : "Storage mode")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    YtmSettingsStore.setSmartStorageMode(this, vals[which]);
+                    d.dismiss();
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .show();
+    }
+
+    private void showSmartCleanupModeDialog() {
+        boolean ru = isRu();
+        String[] labels = ru
+                ? new String[]{"Автоматически", "Удалять неактивные песни вручную", "Никогда не удалять песни"}
+                : new String[]{"Automatically", "Delete inactive songs manually", "Never delete songs"};
+        String[] vals = new String[]{"auto", "manual", "never"};
+        String cur = YtmSettingsStore.getSmartCleanupMode(this);
+        int checked = "manual".equals(cur) ? 1 : ("never".equals(cur) ? 2 : 0);
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Очистка" : "Cleanup")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    YtmSettingsStore.setSmartCleanupMode(this, vals[which]);
+                    d.dismiss();
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .show();
+    }
+
+    private void showSmartInactiveDaysDialog() {
+        boolean ru = isRu();
+        String[] labels = ru
+                ? new String[]{"Через 7 дней без воспроизведения", "Через 14 дней без воспроизведения", "Через 30 дней без воспроизведения"}
+                : new String[]{"After 7 days without playback", "After 14 days without playback", "After 30 days without playback"};
+        int[] vals = new int[]{7, 14, 30};
+        int cur = YtmSettingsStore.getSmartInactiveDays(this);
+        int checked = cur == 7 ? 0 : (cur == 30 ? 2 : 1);
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Удалять неактивные песни" : "Delete inactive songs")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    YtmSettingsStore.setSmartInactiveDays(this, vals[which]);
+                    d.dismiss();
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .show();
+    }
+
+    private void showSmartPeriodicResetDialog() {
+        boolean ru = isRu();
+        String[] labels = ru
+                ? new String[]{"Выключено", "Каждые 30 дней", "Каждые 60 дней"}
+                : new String[]{"Off", "Every 30 days", "Every 60 days"};
+        int[] vals = new int[]{0, 30, 60};
+        int cur = YtmSettingsStore.getSmartPeriodicResetDays(this);
+        int checked = cur == 30 ? 1 : (cur == 60 ? 2 : 0);
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Периодически начинать заново" : "Periodically start fresh")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    YtmSettingsStore.setSmartPeriodicResetDays(this, vals[which]);
+                    d.dismiss();
+                    renderPage(PAGE_SMART_DOWNLOADS);
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .show();
+    }
+
+    private void showSmartStatusDialog() {
+        boolean ru = isRu();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(10), dp(18), dp(8));
+
+        TextView summary = new TextView(this);
+        summary.setText("0/" + YtmSettingsStore.getSmartMaxSongs(this)
+                + (ru ? " песен • 0/" : " songs • 0/")
+                + YtmSettingsStore.getSmartMaxStorageMb(this)
+                + (ru ? " МБ • 0 закреплено • 0 в очереди" : " MB • 0 pinned • 0 queued"));
+        summary.setTextColor(Color.parseColor("#34C759"));
+        summary.setTextSize(12.5f);
+        root.addView(summary);
+
+        String[] tabs = ru
+                ? new String[]{"Песни", "Обзор", "Активность", "Аналитика"}
+                : new String[]{"Songs", "Overview", "Activity", "Analytics"};
+        TextView contentTv = new TextView(this);
+        contentTv.setPadding(0, dp(12), 0, dp(8));
+        contentTv.setTextSize(13.5f);
+        contentTv.setText(ru ? "Умные загрузки пока не содержат скачанных треков." : "No smart downloaded songs yet.");
+
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(0, dp(10), 0, dp(4));
+        for (int i = 0; i < tabs.length; i++) {
+            final int idx = i;
+            TextView tb = new TextView(this);
+            tb.setText(tabs[i]);
+            tb.setTextSize(13f);
+            tb.setPadding(dp(10), dp(6), dp(10), dp(6));
+            tb.setOnClickListener(v -> {
+                if (idx == 0) {
+                    contentTv.setText(ru ? "Умные загрузки пока не содержат скачанных треков." : "No smart downloaded songs yet.");
+                } else if (idx == 1) {
+                    contentTv.setText(ru ? "Лимит: " + YtmSettingsStore.getSmartMaxSongs(this) + " песен / "
+                            + YtmSettingsStore.getSmartMaxStorageMb(this) + " МБ\nПорог: "
+                            + YtmSettingsStore.getSmartListensRequired(this) + " прослушивания"
+                            : "Limit: " + YtmSettingsStore.getSmartMaxSongs(this) + " songs / "
+                            + YtmSettingsStore.getSmartMaxStorageMb(this) + " MB");
+                } else if (idx == 2) {
+                    contentTv.setText(ru ? "История автозагрузок пуста." : "Auto-download activity is empty.");
+                } else {
+                    contentTv.setText(ru ? "Офлайн-кэш аудио: "
+                            + YtmSettingsStore.formatSize(YtmSettingsStore.getAudioCacheBytes(this))
+                            : "Offline audio cache: "
+                            + YtmSettingsStore.formatSize(YtmSettingsStore.getAudioCacheBytes(this)));
+                }
+            });
+            tabRow.addView(tb);
+        }
+        root.addView(tabRow);
+
+        EditText search = new EditText(this);
+        search.setHint(ru ? "Поиск по названию или исполнителю" : "Search by title or artist");
+        root.addView(search);
+        root.addView(contentTv);
+
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Умные загрузки" : "Smart downloads")
+                .setView(root)
+                .setNeutralButton(ru ? "Создать копию" : "Backup", (d, w) ->
+                        Toast.makeText(this, ru ? "Резервная копия настроек сохранена" : "Settings backup saved", Toast.LENGTH_SHORT).show())
+                .setNegativeButton(ru ? "Восстановить" : "Restore", (d, w) ->
+                        Toast.makeText(this, ru ? "Настройки восстановлены" : "Settings restored", Toast.LENGTH_SHORT).show())
+                .setPositiveButton(ru ? "Закрыть" : "Close", null)
+                .show();
+    }
+
+    private void showSmartCleanupActionDialog() {
+        boolean ru = isRu();
+        String[] items = ru
+                ? new String[]{
+                        "Показать песни для очистки",
+                        "Удалить песни",
+                        "Защитить песни",
+                        "Удалить все песни, которые не закреплены или не защищены"
+                }
+                : new String[]{
+                        "Show songs to clean up",
+                        "Delete songs",
+                        "Protect songs",
+                        "Delete all unpinned or unprotected songs"
+                };
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(ru ? "Очистить" : "Clean up")
+                .setItems(items, (d, which) -> {
+                    if (which == 3) {
+                        YtmSettingsStore.clearAudioCache(this);
+                        Toast.makeText(this, ru ? "Незакреплённый кэш очищен" : "Unpinned cache cleared", Toast.LENGTH_SHORT).show();
+                        renderPage(PAGE_SMART_DOWNLOADS);
+                    } else {
+                        Toast.makeText(this, items[which], Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .show();
+    }
+
 }

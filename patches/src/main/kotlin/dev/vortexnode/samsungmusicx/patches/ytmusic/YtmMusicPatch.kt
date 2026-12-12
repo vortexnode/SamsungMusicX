@@ -667,6 +667,34 @@ val ytMusicHomePatch = bytecodePatch(
             nop
             """.trimIndent(),
         )
+
+        // 15. Populate Full Player Toolbar overflow menu (⋮) with YouTube Music track actions
+        val fullPlayerMenuClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/fullplayer/e;")
+        val fullMenuMethod = fullPlayerMenuClass.methods.firstOrNull { m ->
+            m.name == "b" && m.parameterTypes.isEmpty() && m.returnType == "V"
+        } ?: throw PatchException("Could not find fullplayer/e.b()V")
+
+        val fmInsns = fullMenuMethod.instructions.toList()
+        var fullMenuHooked = false
+        for (i in fmInsns.indices.reversed()) {
+            val insn = fmInsns[i]
+            if (insn.opcode != Opcode.INVOKE_VIRTUAL) continue
+            val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+            if (ref.definingClass == "Lcom/samsung/android/app/music/menu/t;" && ref.name == "b") {
+                fullMenuMethod.addInstructions(
+                    i + 1,
+                    """
+                    iget-object v1, p0, Lcom/samsung/android/app/music/player/fullplayer/e;->a:Lcom/samsung/android/app/music/activity/j;
+                    invoke-static { v0, v1 }, $YTM_BRIDGE->populateFullPlayerMenu(Ljava/lang/Object;Landroid/app/Activity;)V
+                    """.trimIndent(),
+                )
+                fullMenuHooked = true
+                break
+            }
+        }
+        if (!fullMenuHooked) {
+            throw PatchException("Failed to hook fullplayer/e.b()V overflow menu")
+        }
     }
 }
 

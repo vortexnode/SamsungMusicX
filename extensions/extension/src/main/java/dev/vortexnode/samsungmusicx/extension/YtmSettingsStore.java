@@ -21,6 +21,17 @@ public final class YtmSettingsStore {
     private static final String KEY_WIFI_ONLY = "wifi_only_download";
     private static final String KEY_SMART_DOWNLOAD = "smart_download";
     private static final String KEY_RECENT_DOWNLOAD = "recent_download_enabled";
+    private static final String KEY_DISABLE_DRC_AUDIO = "disable_drc_audio";
+    private static final String KEY_SMART_LISTENS_REQUIRED = "smart_listens_required";
+    private static final String KEY_SMART_MAX_SONGS = "smart_max_songs";
+    private static final String KEY_SMART_MAX_STORAGE_MB = "smart_max_storage_mb";
+    private static final String KEY_SMART_STORAGE_MODE = "smart_storage_mode";
+    private static final String KEY_SMART_CLEANUP_MODE = "smart_cleanup_mode";
+    private static final String KEY_SMART_INACTIVE_DAYS = "smart_inactive_days";
+    private static final String KEY_SMART_PERIODIC_RESET_DAYS = "smart_periodic_reset_days";
+    private static final String KEY_SMART_WIFI_ONLY = "smart_wifi_only";
+    private static final String KEY_SMART_DOWNLOAD_LIKED = "smart_download_liked";
+    private static final String KEY_SMART_PAUSE_LOW_BATTERY = "smart_pause_low_battery";
 
     private YtmSettingsStore() {
     }
@@ -197,4 +208,130 @@ public final class YtmSettingsStore {
         //noinspection ResultOfMethodCallIgnored
         f.delete();
     }
+
+    public static boolean isDisableDrcAudio(Context context) {
+        if (context == null) return false;
+        return prefs(context).getBoolean(KEY_DISABLE_DRC_AUDIO, false);
+    }
+
+    public static void setDisableDrcAudio(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_DISABLE_DRC_AUDIO, enabled).apply();
+        YtmStreamProxy.clearCache();
+    }
+
+    public static int getSmartListensRequired(Context context) {
+        if (context == null) return 3;
+        int v = prefs(context).getInt(KEY_SMART_LISTENS_REQUIRED, 3);
+        return (v == 4 || v == 5) ? v : 3;
+    }
+
+    public static void setSmartListensRequired(Context context, int count) {
+        if (context == null) return;
+        int v = (count == 4 || count == 5) ? count : 3;
+        prefs(context).edit().putInt(KEY_SMART_LISTENS_REQUIRED, v).apply();
+    }
+
+    public static int getSmartMaxSongs(Context context) {
+        if (context == null) return 60;
+        int v = prefs(context).getInt(KEY_SMART_MAX_SONGS, 60);
+        return Math.max(40, Math.min(1000, v));
+    }
+
+    public static void setSmartMaxSongs(Context context, int count) {
+        if (context == null) return;
+        prefs(context).edit().putInt(KEY_SMART_MAX_SONGS, Math.max(40, Math.min(1000, count))).apply();
+    }
+
+    public static int getSmartMaxStorageMb(Context context) {
+        if (context == null) return 1000;
+        int v = prefs(context).getInt(KEY_SMART_MAX_STORAGE_MB, 1000);
+        return Math.max(250, Math.min(5000, v));
+    }
+
+    public static void setSmartMaxStorageMb(Context context, int mb) {
+        if (context == null) return;
+        prefs(context).edit().putInt(KEY_SMART_MAX_STORAGE_MB, Math.max(250, Math.min(5000, mb))).apply();
+    }
+
+    public static String getSmartStorageMode(Context context) {
+        if (context == null) return "balanced";
+        String v = prefs(context).getString(KEY_SMART_STORAGE_MODE, "balanced");
+        if ("saver".equals(v) || "more".equals(v)) return v;
+        return "balanced";
+    }
+
+    public static void setSmartStorageMode(Context context, String mode) {
+        if (context == null) return;
+        String v = ("saver".equals(mode) || "more".equals(mode)) ? mode : "balanced";
+        prefs(context).edit().putString(KEY_SMART_STORAGE_MODE, v).apply();
+    }
+
+    public static String getSmartCleanupMode(Context context) {
+        if (context == null) return "auto";
+        String v = prefs(context).getString(KEY_SMART_CLEANUP_MODE, "auto");
+        if ("manual".equals(v) || "never".equals(v)) return v;
+        return "auto";
+    }
+
+    public static void setSmartCleanupMode(Context context, String mode) {
+        if (context == null) return;
+        String v = ("manual".equals(mode) || "never".equals(mode)) ? mode : "auto";
+        prefs(context).edit().putString(KEY_SMART_CLEANUP_MODE, v).apply();
+    }
+
+    public static int getSmartInactiveDays(Context context) {
+        if (context == null) return 14;
+        int v = prefs(context).getInt(KEY_SMART_INACTIVE_DAYS, 14);
+        return (v == 7 || v == 30) ? v : 14;
+    }
+
+    public static void setSmartInactiveDays(Context context, int days) {
+        if (context == null) return;
+        int v = (days == 7 || days == 30) ? days : 14;
+        prefs(context).edit().putInt(KEY_SMART_INACTIVE_DAYS, v).apply();
+    }
+
+    public static int getSmartPeriodicResetDays(Context context) {
+        if (context == null) return 0;
+        int v = prefs(context).getInt(KEY_SMART_PERIODIC_RESET_DAYS, 0);
+        return (v == 30 || v == 60) ? v : 0;
+    }
+
+    public static void setSmartPeriodicResetDays(Context context, int days) {
+        if (context == null) return;
+        int v = (days == 30 || days == 60) ? days : 0;
+        prefs(context).edit().putInt(KEY_SMART_PERIODIC_RESET_DAYS, v).apply();
+    }
+
+    public static boolean isSmartWifiOnly(Context context) {
+        if (context == null) return true;
+        return prefs(context).getBoolean(KEY_SMART_WIFI_ONLY, true);
+    }
+
+    public static void setSmartWifiOnly(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_SMART_WIFI_ONLY, enabled).apply();
+    }
+
+    public static boolean isSmartDownloadLiked(Context context) {
+        if (context == null) return true;
+        return prefs(context).getBoolean(KEY_SMART_DOWNLOAD_LIKED, true);
+    }
+
+    public static void setSmartDownloadLiked(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_SMART_DOWNLOAD_LIKED, enabled).apply();
+    }
+
+    public static boolean isSmartPauseLowBattery(Context context) {
+        if (context == null) return true;
+        return prefs(context).getBoolean(KEY_SMART_PAUSE_LOW_BATTERY, true);
+    }
+
+    public static void setSmartPauseLowBattery(Context context, boolean enabled) {
+        if (context == null) return;
+        prefs(context).edit().putBoolean(KEY_SMART_PAUSE_LOW_BATTERY, enabled).apply();
+    }
+
 }

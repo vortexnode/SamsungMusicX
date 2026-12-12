@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -43,6 +44,10 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.widget.EditText;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,8 +71,13 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
     private TextView headerTitle;
     private TextView subtitleView;
     private ProgressBar progressBar;
+    private TextView sortBtn;
     private TextView playAllBtn;
     private TextView importBtn;
+    private TextView moreBtn;
+    private final List<YtmApiClient.YtmItem> originalTracks = new ArrayList<>();
+    private int currentSortMode = 0;
+    private String currentSearchQuery = "";
     private View sheetCap;
     private ListView listView;
     private TrackAdapter adapter;
@@ -450,6 +460,16 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         );
         actLp.bottomMargin = dp(18);
 
+        sortBtn = makePill("⇅", pal.secondaryBtnBg, pal.primaryText);
+        sortBtn.setVisibility(View.GONE);
+        sortBtn.setOnClickListener(v -> showSortDialog());
+        LinearLayout.LayoutParams sortLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        sortLp.rightMargin = dp(8);
+        actions.addView(sortBtn, sortLp);
+
         playAllBtn = makePill(ru ? "Слушать" : "Play", Color.parseColor("#FF0033"), Color.WHITE);
         playAllBtn.setVisibility(View.GONE);
         playAllBtn.setOnClickListener(v -> playFromIndex(0));
@@ -457,13 +477,23 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        playLp.rightMargin = dp(10);
+        playLp.rightMargin = dp(8);
         actions.addView(playAllBtn, playLp);
 
         importBtn = makePill(ru ? "В библиотеку" : "Import", pal.secondaryBtnBg, pal.primaryText);
         importBtn.setVisibility(View.GONE);
         importBtn.setOnClickListener(v -> importIntoSamsungMusic());
-        actions.addView(importBtn);
+        LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        impLp.rightMargin = dp(8);
+        actions.addView(importBtn, impLp);
+
+        moreBtn = makePill("⋮", pal.secondaryBtnBg, pal.primaryText);
+        moreBtn.setVisibility(View.GONE);
+        moreBtn.setOnClickListener(v -> showPlaylistOptionsDialog());
+        actions.addView(moreBtn);
         header.addView(actions, actLp);
 
         progressBar = new ProgressBar(this);
@@ -592,8 +622,10 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         }
         subtitleView.setText("YouTube Music • " + res.tracks.size() + (ru ? " треков" : " tracks"));
         boolean hasTracks = !res.tracks.isEmpty();
+        if (sortBtn != null) sortBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
         playAllBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
         importBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
+        if (moreBtn != null) moreBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
         for (int i = 0; i < res.tracks.size(); i++) {
             YtmApiClient.YtmItem t = res.tracks.get(i);
             if (t.thumbUrl.isEmpty()) {
@@ -605,7 +637,9 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
                 }
             }
         }
-        adapter.setItems(res.tracks);
+        originalTracks.clear();
+        originalTracks.addAll(res.tracks);
+        applySortAndFilter();
         if (currentBrowseId != null && !currentBrowseId.isEmpty()) {
             int[] sc = SCROLL_CACHE.get(currentBrowseId);
             if (sc != null && sc.length == 2 && sc[0] > 0) {
@@ -1044,4 +1078,145 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
+
+    private void applySortAndFilter() {
+        List<YtmApiClient.YtmItem> list = new ArrayList<>(originalTracks);
+        if (currentSortMode == 1) {
+            Collections.reverse(list);
+        } else if (currentSortMode == 3) {
+            Collections.sort(list, (a, b) -> a.title.compareToIgnoreCase(b.title));
+        } else if (currentSortMode == 4) {
+            Collections.sort(list, (a, b) -> extractArtist(a.subtitle).compareToIgnoreCase(extractArtist(b.subtitle)));
+        } else if (currentSortMode == 5) {
+            Collections.sort(list, (a, b) -> extractAlbum(a.subtitle).compareToIgnoreCase(extractAlbum(b.subtitle)));
+        }
+        String q = currentSearchQuery == null ? "" : currentSearchQuery.trim().toLowerCase(Locale.US);
+        if (!q.isEmpty()) {
+            List<YtmApiClient.YtmItem> filtered = new ArrayList<>();
+            for (YtmApiClient.YtmItem t : list) {
+                if (t.title.toLowerCase(Locale.US).contains(q)
+                        || t.subtitle.toLowerCase(Locale.US).contains(q)) {
+                    filtered.add(t);
+                }
+            }
+            list = filtered;
+        }
+        if (currentResult != null) {
+            currentResult.tracks.clear();
+            currentResult.tracks.addAll(list);
+        }
+        adapter.setItems(list);
+    }
+
+    private static String extractArtist(String sub) {
+        if (sub == null) return "";
+        int idx = sub.indexOf("•");
+        return (idx >= 0 ? sub.substring(0, idx) : sub).trim();
+    }
+
+    private static String extractAlbum(String sub) {
+        if (sub == null) return "";
+        String[] parts = sub.split("•");
+        return parts.length >= 2 ? parts[1].trim() : sub.trim();
+    }
+
+    private void showSortDialog() {
+        boolean ru = isRu();
+        String[] labels = ru
+                ? new String[]{"По умолчанию", "Сначала новые", "Сначала старые", "По названию", "По исполнителю", "По альбому"}
+                : new String[]{"Default order", "Newest first", "Oldest first", "By title", "By artist", "By album"};
+        new AlertDialog.Builder(this, pal.dialogTheme)
+                .setTitle(ru ? "Сортировка" : "Sort")
+                .setSingleChoiceItems(labels, currentSortMode, (d, which) -> {
+                    currentSortMode = which;
+                    applySortAndFilter();
+                    d.dismiss();
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .show();
+    }
+
+    private void showSearchInPlaylistDialog() {
+        boolean ru = isRu();
+        EditText input = new EditText(this);
+        input.setHint(ru ? "Название или исполнитель..." : "Title or artist...");
+        input.setText(currentSearchQuery);
+        input.setPadding(dp(20), dp(14), dp(20), dp(14));
+        new AlertDialog.Builder(this, pal.dialogTheme)
+                .setTitle(ru ? "Найти в плейлисте" : "Find in playlist")
+                .setView(input)
+                .setNeutralButton(ru ? "Сбросить" : "Reset", (d, w) -> {
+                    currentSearchQuery = "";
+                    applySortAndFilter();
+                })
+                .setNegativeButton(ru ? "Отмена" : "Cancel", null)
+                .setPositiveButton(ru ? "Найти" : "Search", (d, w) -> {
+                    currentSearchQuery = input.getText().toString();
+                    applySortAndFilter();
+                })
+                .show();
+    }
+
+    private void showPlaylistOptionsDialog() {
+        boolean ru = isRu();
+        String title = currentResult != null && !currentResult.title.isEmpty()
+                ? currentResult.title : "YouTube Music";
+        String[] items = ru
+                ? new String[]{
+                        "Включить следующим",
+                        "Поделиться",
+                        "Сортировка",
+                        "Найти в плейлисте",
+                        "Включить микс",
+                        "Добавить в очередь",
+                        "Добавить в плейлист",
+                        "Скачать (офлайн)"
+                }
+                : new String[]{
+                        "Play next",
+                        "Share",
+                        "Sort",
+                        "Find in playlist",
+                        "Start mix",
+                        "Add to queue",
+                        "Add to playlist",
+                        "Download (offline)"
+                };
+        new AlertDialog.Builder(this, pal.dialogTheme)
+                .setTitle(title)
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        if (currentResult != null && !currentResult.tracks.isEmpty()) {
+                            YtmTrackStore.enqueueTracks(this, currentResult.tracks, true);
+                        }
+                    } else if (which == 1) {
+                        String pid = currentBrowseId.startsWith("VL") ? currentBrowseId.substring(2) : currentBrowseId;
+                        String url = "https://music.youtube.com/playlist?list=" + pid;
+                        Intent share = new Intent(Intent.ACTION_SEND);
+                        share.setType("text/plain");
+                        share.putExtra(Intent.EXTRA_TEXT, title + "\n" + url);
+                        startActivity(Intent.createChooser(share, ru ? "Поделиться" : "Share"));
+                    } else if (which == 2) {
+                        showSortDialog();
+                    } else if (which == 3) {
+                        showSearchInPlaylistDialog();
+                    } else if (which == 4) {
+                        if (currentResult != null && !currentResult.tracks.isEmpty()) {
+                            YtmTrackStore.playSingleTrack(this, currentResult.tracks.get(0), true);
+                        }
+                    } else if (which == 5) {
+                        if (currentResult != null && !currentResult.tracks.isEmpty()) {
+                            YtmTrackStore.enqueueTracks(this, currentResult.tracks, false);
+                        }
+                    } else if (which == 6) {
+                        importIntoSamsungMusic();
+                    } else if (which == 7) {
+                        Toast.makeText(this, ru ? "Офлайн-загрузка плейлистов готовится к следующему этапу"
+                                : "Offline playlist download is coming next", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(ru ? "Закрыть" : "Close", null)
+                .show();
+    }
+
 }

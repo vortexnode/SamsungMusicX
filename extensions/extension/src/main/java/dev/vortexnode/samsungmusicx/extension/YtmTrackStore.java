@@ -163,11 +163,67 @@ public final class YtmTrackStore {
     }
 
     public static void playSingleTrack(Context context, YtmApiClient.YtmItem item) {
+        playSingleTrack(context, item, false);
+    }
+
+    public static void playSingleTrack(Context context, YtmApiClient.YtmItem item, boolean startMix) {
         if (context == null || item == null || item.videoId.isEmpty()) return;
         playTracks(context, Collections.singletonList(item), "YouTube Music", 0);
-        if (YtmSettingsStore.isDynamicQueueEnabled(context)) {
+        if (startMix || YtmSettingsStore.isDynamicQueueEnabled(context)) {
             expandDynamicQueueAsync(context.getApplicationContext(), item.videoId);
         }
+    }
+
+    public static void startMixForVideoAsync(Context context, String seedVideoId) {
+        if (context == null || seedVideoId == null || seedVideoId.isEmpty()) return;
+        expandDynamicQueueAsync(context.getApplicationContext(), seedVideoId);
+    }
+
+    public static void enqueueTracks(Context context, List<YtmApiClient.YtmItem> items, boolean playNext) {
+        if (context == null || items == null || items.isEmpty()) return;
+        final Context app = context.getApplicationContext();
+        final List<YtmApiClient.YtmItem> copy = new ArrayList<>(items);
+        new Thread(() -> {
+            try {
+                YtmStreamProxy.ensureStarted(app);
+                ContentResolver cr = app.getContentResolver();
+                Uri queryAllUri = Uri.parse("content://" + app.getPackageName() + "/audio/media/all");
+                Uri insertUri = Uri.parse("content://" + app.getPackageName() + "/audio/media");
+                Uri dlnaArtUri = Uri.parse("content://" + app.getPackageName() + ".dlna/dlna_album_art");
+                Map<String, ExistingRow> existing = loadExistingYtmRows(cr, queryAllUri);
+                Map<Long, Integer> albumCounts = countAlbumIds(existing);
+                List<Long> ids = new ArrayList<>(Math.min(copy.size(), 50));
+                for (int i = 0; i < copy.size() && ids.size() < 50; i++) {
+                    YtmApiClient.YtmItem item = copy.get(i);
+                    if (item == null || item.videoId == null || item.videoId.isEmpty()) continue;
+                    long id = ensureSingleTrack(cr, queryAllUri, insertUri, dlnaArtUri, existing, albumCounts, item, "YouTube Music");
+                    if (id > 0L) {
+                        rememberTrackMeta(app, id, item);
+                        ids.add(id);
+                    }
+                }
+                if (ids.isEmpty()) return;
+                long[] arr = new long[ids.size()];
+                for (int i = 0; i < ids.size(); i++) arr[i] = ids.get(i);
+
+                Bundle args = new Bundle();
+                args.putInt("value_1", playNext ? 3 : 4);
+                args.putInt("value_2", 0);
+                args.putLongArray("value_3", arr);
+                args.putBoolean("value_4", false);
+                args.putInt("value_5", 0);
+                args.putBundle("value_6", new Bundle());
+
+                Intent intent = new Intent("com.samsung.android.app.music.core.action.foreground.ENQUEUE");
+                intent.setComponent(new ComponentName(
+                        app.getPackageName(),
+                        "com.samsung.android.app.music.ui.player.service.PlayerService"
+                ));
+                intent.putExtra("args", args);
+                app.startForegroundService(intent);
+            } catch (Throwable ignored) {
+            }
+        }, "YtmEnqueue").start();
     }
 
     private static void expandDynamicQueueAsync(Context app, String seedVideoId) {

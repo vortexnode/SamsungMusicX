@@ -945,7 +945,20 @@ public final class YtmApiClient {
                 }
             }
 
-            // Fallback to YouTube WEB notifications menu, filtering out non-music comment/stream spam
+            // Try YouTube Music WEB_REMIX notification menu first
+            try {
+                JSONObject ytmMenuBody = new JSONObject();
+                ytmMenuBody.put("context", buildContextJson());
+                ytmMenuBody.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
+                JSONObject ytmMenuRoot = postInnerTube(context, API_BASE + "notification/get_notification_menu?prettyPrint=false", ytmMenuBody);
+                if (ytmMenuRoot != null) {
+                    collectNotificationsRecursive(ytmMenuRoot, out, true);
+                    if (!out.isEmpty()) return out;
+                }
+            } catch (Throwable ignored) {
+            }
+
+            // Fallback to YouTube WEB notifications menu, filtering out non-music/tech/comment/stream items
             JSONObject body = new JSONObject();
             body.put("context", buildWebContextJson());
             body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
@@ -974,7 +987,26 @@ public final class YtmApiClient {
                 || lower.contains("liked your comment")
                 || lower.contains("replied to")
                 || lower.contains("is live")
-                || lower.contains("your comment");
+                || lower.contains("your comment")
+                || lower.contains("sammobile")
+                || lower.contains("samsung")
+                || lower.contains("galaxy")
+                || lower.contains("iphone")
+                || lower.contains("pixel")
+                || lower.contains("xiaomi")
+                || lower.contains("android")
+                || lower.contains("windows")
+                || lower.contains("unboxing")
+                || lower.contains("распаков")
+                || lower.contains("обзор")
+                || lower.contains("лайфхак")
+                || lower.contains("гайд")
+                || lower.contains("стрим")
+                || lower.contains("подкаст")
+                || lower.contains("podcast")
+                || lower.contains("gameplay")
+                || lower.contains("новости")
+                || lower.contains("влог");
     }
 
     private static void collectNotificationsRecursive(Object node, List<YtmNotification> out, boolean filterComments) {

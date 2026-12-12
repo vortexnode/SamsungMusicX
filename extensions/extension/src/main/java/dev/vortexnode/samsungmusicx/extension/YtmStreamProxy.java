@@ -792,8 +792,29 @@ public final class YtmStreamProxy {
         return -1L;
     }
 
+    private static boolean isDrcFormat(JSONObject fmt) {
+        if (fmt == null) return false;
+        if (fmt.optBoolean("isDrc", false)) return true;
+        String xtags = fmt.optString("xtags", "");
+        if (xtags.contains("acont=drc")) return true;
+        JSONObject at = fmt.optJSONObject("audioTrack");
+        if (at != null && at.optString("id", "").toLowerCase(Locale.US).contains("drc")) {
+            return true;
+        }
+        return false;
+    }
+
     private static JSONObject pickBestAudioFormat(JSONArray arr) {
         if (arr == null) return null;
+        boolean disableDrc = appContext != null && YtmSettingsStore.isDisableDrcAudio(appContext);
+        if (disableDrc) {
+            JSONObject nonDrc = pickBestAudioFormatFiltered(arr, true);
+            if (nonDrc != null) return nonDrc;
+        }
+        return pickBestAudioFormatFiltered(arr, false);
+    }
+
+    private static JSONObject pickBestAudioFormatFiltered(JSONArray arr, boolean skipDrc) {
         String quality = appContext != null
                 ? YtmSettingsStore.getAudioQuality(appContext)
                 : YtmSettingsStore.QUALITY_HIGH;
@@ -810,6 +831,7 @@ public final class YtmStreamProxy {
             if (url.isEmpty()) continue;
             String mime = fmt.optString("mimeType", "");
             if (!mime.startsWith("audio/")) continue;
+            if (skipDrc && isDrcFormat(fmt)) continue;
             int bitrate = fmt.optInt("bitrate", 0);
             int score;
             if (YtmSettingsStore.QUALITY_LOW.equals(quality)) {

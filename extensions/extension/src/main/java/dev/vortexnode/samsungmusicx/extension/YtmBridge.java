@@ -20,6 +20,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
@@ -34,6 +36,7 @@ import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -841,5 +844,84 @@ public final class YtmBridge {
         } catch (Throwable ignored) {
         }
         return false;
+    }
+
+    public static void populateFullPlayerMenu(Object toolbarObj, Activity activity) {
+        if (toolbarObj == null || activity == null) return;
+        initContext(activity);
+        try {
+            Method getMenu = toolbarObj.getClass().getMethod("getMenu");
+            Object menuObj = getMenu.invoke(toolbarObj);
+            if (!(menuObj instanceof Menu)) return;
+            Menu menu = (Menu) menuObj;
+            if (menu.findItem(0x70101) != null || menu.findItem(0x70108) != null) return;
+
+            final boolean ru = Locale.getDefault().getLanguage().toLowerCase(Locale.US).startsWith("ru");
+            final long trackId = currentSessionTrackId;
+            final String videoId = trackId > 0L ? YtmTrackStore.getVideoId(trackId) : "";
+
+            if (videoId != null && !videoId.isEmpty()) {
+                final String title = (currentTitle == null || currentTitle.isEmpty()) ? videoId : currentTitle;
+                final String artist = currentArtist == null ? "" : currentArtist;
+                final String thumb = YtmTrackStore.getThumbUrl(trackId);
+                final YtmApiClient.YtmItem ytmItem = new YtmApiClient.YtmItem(title, artist, "", "", videoId, thumb);
+
+                addOverflowItem(menu, 0x70101, ru ? "Включить следующим" : "Play next", () -> {
+                    YtmTrackStore.enqueueTracks(activity, Collections.singletonList(ytmItem), true);
+                    showShortToast(activity, ru ? "Добавлено следующим в очередь" : "Playing next");
+                });
+                addOverflowItem(menu, 0x70102, ru ? "Добавить в плейлист" : "Add to playlist", () ->
+                        maybeHandleFullPlayerPlus(activity, new long[]{trackId}));
+                addOverflowItem(menu, 0x70103, ru ? "Поделиться" : "Share", () -> {
+                    try {
+                        Intent share = new Intent(Intent.ACTION_SEND);
+                        share.setType("text/plain");
+                        share.putExtra(Intent.EXTRA_TEXT, title + "\nhttps://music.youtube.com/watch?v=" + videoId);
+                        activity.startActivity(Intent.createChooser(share, ru ? "Поделиться" : "Share"));
+                    } catch (Throwable ignored) {
+                    }
+                });
+                addOverflowItem(menu, 0x70104, ru ? "Включить микс" : "Start mix", () -> {
+                    YtmTrackStore.startMixForVideoAsync(activity, videoId);
+                    showShortToast(activity, ru ? "Микс добавляется в очередь..." : "Starting mix...");
+                });
+                addOverflowItem(menu, 0x70105, ru ? "Добавить в очередь" : "Add to queue", () -> {
+                    YtmTrackStore.enqueueTracks(activity, Collections.singletonList(ytmItem), false);
+                    showShortToast(activity, ru ? "Добавлено в очередь" : "Added to queue");
+                });
+                addOverflowItem(menu, 0x70106, ru ? "Скачать (офлайн)" : "Download (offline)", () ->
+                        showShortToast(activity, ru ? "Офлайн-загрузка треков готовится к следующему этапу"
+                                : "Offline track download is coming next"));
+                addOverflowItem(menu, 0x70107, ru ? "Очистить очередь" : "Clear queue", () -> {
+                    try {
+                        Intent closeIntent = new Intent("com.samsung.android.app.music.action.foreground.CLOSE");
+                        closeIntent.setComponent(new ComponentName(
+                                activity.getPackageName(),
+                                "com.samsung.android.app.music.ui.player.service.PlayerService"
+                        ));
+                        activity.startForegroundService(closeIntent);
+                        showShortToast(activity, ru ? "Очередь остановлена" : "Queue cleared");
+                    } catch (Throwable ignored) {
+                    }
+                });
+            }
+
+            addOverflowItem(menu, 0x70108, ru ? "Настройки YouTube Music" : "YouTube Music settings", () -> {
+                try {
+                    activity.startActivity(new Intent(activity, YtmSettingsActivity.class));
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void addOverflowItem(Menu menu, int id, String title, Runnable action) {
+        MenuItem mi = menu.add(Menu.NONE, id, Menu.NONE, title);
+        mi.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        mi.setOnMenuItemClickListener(item -> {
+            if (action != null) action.run();
+            return true;
+        });
     }
 }
