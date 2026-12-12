@@ -775,6 +775,34 @@ public final class YtmBridge {
             titleField.set(cat, "YouTube Music");
             addPref.invoke(prefScreenObj, cat);
 
+            try {
+                Field listField = prefGroupClass.getField("u0");
+                @SuppressWarnings("unchecked")
+                java.util.List<Object> groupList = (java.util.List<Object>) listField.get(prefScreenObj);
+                if (groupList != null && groupList.size() >= 3) {
+                    int targetIdx = -1;
+                    for (int i = 0; i < groupList.size() - 1; i++) {
+                        Object entry = groupList.get(i);
+                        if (entry == null) continue;
+                        Object tObj = titleField.get(entry);
+                        Object kObj = keyField.get(entry);
+                        String t = tObj == null ? "" : tObj.toString().toLowerCase(Locale.US);
+                        String k = kObj == null ? "" : kObj.toString().toLowerCase(Locale.US);
+                        if (t.contains("конфиденциальност") || t.contains("privacy") || k.contains("privacy")) {
+                            targetIdx = i;
+                            break;
+                        }
+                    }
+                    if (targetIdx < 0) {
+                        targetIdx = Math.max(0, groupList.size() - 3);
+                    }
+                    if (groupList.remove(cat)) {
+                        groupList.add(Math.min(targetIdx, groupList.size()), cat);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+
             Object item = prefClass.getConstructor(Context.class).newInstance(activity);
             keyField.set(item, PREF_KEY_YTM_HUB);
             boolean ru = Locale.getDefault().getLanguage().toLowerCase(Locale.US).startsWith("ru");

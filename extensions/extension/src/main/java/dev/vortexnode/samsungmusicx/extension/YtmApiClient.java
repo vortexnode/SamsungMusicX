@@ -34,6 +34,14 @@ public final class YtmApiClient {
     private static final String CLIENT_VERSION = "1.20241204.01.00";
     private static final String USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final String ANDROID_MUSIC_BROWSE_URL =
+            "https://youtubei.googleapis.com/youtubei/v1/browse?prettyPrint=false";
+    private static final String ANDROID_MUSIC_CLIENT_NAME = "ANDROID_MUSIC";
+    private static final String ANDROID_MUSIC_CLIENT_VERSION = "9.49.53";
+    private static final String ANDROID_MUSIC_UA =
+            "com.google.android.apps.youtube.music/9.49.53 (Linux; U; Android 16) gzip";
+    private static volatile String sBellBrowseId = "";
+    private static volatile String sBellParams = "";
 
     public static final class YtmChip {
         public final String title;
@@ -120,6 +128,7 @@ public final class YtmApiClient {
         JSONObject root = postBrowse(context, "FEmusic_home", chipParams, null);
         YtmHomeFeed feed = new YtmHomeFeed();
         if (root == null) return feed;
+        captureBellEndpoint(root);
 
         JSONObject sectionList = findSectionListRenderer(root);
         if (sectionList == null) return feed;
@@ -782,15 +791,152 @@ public final class YtmApiClient {
         return 0;
     }
 
+    private static void captureBellEndpoint(Object node) {
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            JSONObject notifBtn = o.optJSONObject("notificationTopbarButtonRenderer");
+            if (notifBtn != null) {
+                JSONObject nav = notifBtn.optJSONObject("navigationEndpoint");
+                if (nav == null) nav = notifBtn.optJSONObject("menuRequest");
+                if (nav != null) {
+                    JSONObject be = nav.optJSONObject("browseEndpoint");
+                    if (be != null) {
+                        String bid = be.optString("browseId", "");
+                        if (!bid.isEmpty()) {
+                            sBellBrowseId = bid;
+                            sBellParams = be.optString("params", "");
+                            return;
+                        }
+                    }
+                }
+            }
+            JSONObject btn = o.optJSONObject("buttonRenderer");
+            if (btn != null) {
+                String iconType = optPath(btn, "icon", "iconType");
+                if (iconType.contains("BELL") || iconType.contains("NOTIFICATION")) {
+                    JSONObject be = optObjPath(btn, "navigationEndpoint", "browseEndpoint");
+                    if (be != null) {
+                        String bid = be.optString("browseId", "");
+                        if (!bid.isEmpty()) {
+                            sBellBrowseId = bid;
+                            sBellParams = be.optString("params", "");
+                            return;
+                        }
+                    }
+                }
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    captureBellEndpoint(o.opt(names.optString(i)));
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                captureBellEndpoint(arr.opt(i));
+            }
+        }
+    }
+
+    private static JSONObject optObjPath(JSONObject obj, String... keys) {
+        JSONObject cur = obj;
+        for (String k : keys) {
+            if (cur == null) return null;
+            cur = cur.optJSONObject(k);
+        }
+        return cur;
+    }
+
+    private static JSONObject postAndroidMusicBrowse(Context context, String browseId, String params) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            JSONObject client = new JSONObject();
+            client.put("clientName", ANDROID_MUSIC_CLIENT_NAME);
+            client.put("clientVersion", ANDROID_MUSIC_CLIENT_VERSION);
+            client.put("hl", Locale.getDefault().getLanguage().isEmpty() ? "ru" : Locale.getDefault().getLanguage());
+            client.put("gl", Locale.getDefault().getCountry().isEmpty() ? "RU" : Locale.getDefault().getCountry());
+            JSONObject ctx = new JSONObject();
+            ctx.put("client", client);
+            JSONObject body = new JSONObject();
+            body.put("context", ctx);
+            body.put("browseId", browseId);
+            if (params != null && !params.isEmpty()) {
+                body.put("params", params);
+            }
+
+            conn = (HttpURLConnection) new URL(ANDROID_MUSIC_BROWSE_URL).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("User-Agent", ANDROID_MUSIC_UA);
+            conn.setRequestProperty("X-Youtube-Client-Name", "21");
+            conn.setRequestProperty("X-Youtube-Client-Version", ANDROID_MUSIC_CLIENT_VERSION);
+            if (YtmAuthStore.isLoggedIn(context)) {
+                String auth = YtmAuthStore.buildSapisidHashAuth(context, ORIGIN);
+                if (!auth.isEmpty()) {
+                    conn.setRequestProperty("Authorization", auth);
+                }
+                conn.setRequestProperty("Cookie", YtmAuthStore.getCookies(context));
+                conn.setRequestProperty("X-Origin", ORIGIN);
+            }
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String resp = is == null ? "" : readAll(is);
+            if (code >= 400) return null;
+            return new JSONObject(resp);
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     public static List<YtmNotification> fetchNotifications(Context context) throws IOException {
         List<YtmNotification> out = new ArrayList<>();
         if (context == null || !YtmAuthStore.isLoggedIn(context)) return out;
         try {
-            // 1. Try YouTube Music's own Activity / Notifications browse endpoints first
-            String[] ytmBrowseIds = new String[]{"FEmusic_activity", "FEnotifications_inbox"};
-            for (String bid : ytmBrowseIds) {
+            if (sBellBrowseId.isEmpty()) {
                 try {
-                    JSONObject ytmRoot = postBrowse(context, bid, null, null);
+                    JSONObject homeRoot = postAndroidMusicBrowse(context, "FEmusic_home", null);
+                    if (homeRoot != null) captureBellEndpoint(homeRoot);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (sBellBrowseId.isEmpty()) {
+                try {
+                    JSONObject homeRoot = postBrowse(context, "FEmusic_home", null, null);
+                    if (homeRoot != null) captureBellEndpoint(homeRoot);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            List<String[]> candidates = new ArrayList<>();
+            if (!sBellBrowseId.isEmpty()) {
+                candidates.add(new String[]{sBellBrowseId, sBellParams});
+            }
+            candidates.add(new String[]{"FEnotifications_inbox", null});
+            candidates.add(new String[]{"FEmusic_activity", null});
+
+            for (String[] pair : candidates) {
+                String bid = pair[0];
+                String bparams = pair[1];
+                try {
+                    JSONObject amRoot = postAndroidMusicBrowse(context, bid, bparams);
+                    if (amRoot != null) {
+                        collectNotificationsRecursive(amRoot, out, false);
+                        if (!out.isEmpty()) return out;
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    JSONObject ytmRoot = postBrowse(context, bid, bparams, null);
                     if (ytmRoot != null) {
                         collectNotificationsRecursive(ytmRoot, out, false);
                         if (!out.isEmpty()) return out;
@@ -799,7 +945,7 @@ public final class YtmApiClient {
                 }
             }
 
-            // 2. Fallback to YouTube WEB notifications menu, filtering out non-music comment spam
+            // Fallback to YouTube WEB notifications menu, filtering out non-music comment/stream spam
             JSONObject body = new JSONObject();
             body.put("context", buildWebContextJson());
             body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
@@ -821,40 +967,61 @@ public final class YtmApiClient {
         return lower.contains("оставил комментарий")
                 || lower.contains("ваш комментарий")
                 || lower.contains("под вашим комментарием")
-                || lower.contains("ответил на ваш комментарий")
+                || lower.contains("ответил на")
+                || lower.contains("нажал ❤")
+                || lower.contains("идет трансляция")
                 || lower.contains("commented:")
                 || lower.contains("liked your comment")
-                || lower.contains("replied to your comment")
+                || lower.contains("replied to")
+                || lower.contains("is live")
                 || lower.contains("your comment");
     }
 
     private static void collectNotificationsRecursive(Object node, List<YtmNotification> out, boolean filterComments) {
         if (node instanceof JSONObject) {
             JSONObject o = (JSONObject) node;
-            JSONObject nr = o.optJSONObject("notificationRenderer");
-            if (nr != null) {
-                String msg = readRuns(nr.optJSONObject("shortMessage"));
-                if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("message"));
-                if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("title"));
-                if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("headline"));
-                String time = readRuns(nr.optJSONObject("sentTimeText"));
-                String thumb = extractLastDirectThumb(nr.optJSONObject("videoThumbnail"));
-                if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("thumbnail"));
-                if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("channelThumbnail"));
-                JSONObject nav = nr.optJSONObject("navigationEndpoint");
-                String browseId = "";
-                String videoId = "";
-                if (nav != null) {
-                    JSONObject be = nav.optJSONObject("browseEndpoint");
-                    if (be != null) browseId = be.optString("browseId", "");
-                    JSONObject we = nav.optJSONObject("watchEndpoint");
-                    if (we != null) videoId = we.optString("videoId", "");
-                }
-                boolean read = nr.optBoolean("read", true);
-                if (!msg.isEmpty() && (!filterComments || !isCommentOrSocialSpam(msg))) {
-                    out.add(new YtmNotification(msg, time, thumb, browseId, videoId, read));
+            String[] rendererKeys = new String[]{
+                    "notificationRenderer",
+                    "musicNotificationRenderer",
+                    "compactNotificationRenderer"
+            };
+            for (String rk : rendererKeys) {
+                JSONObject nr = o.optJSONObject(rk);
+                if (nr != null) {
+                    String msg = readRuns(nr.optJSONObject("shortMessage"));
+                    if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("message"));
+                    if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("title"));
+                    if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("headline"));
+                    String time = readRuns(nr.optJSONObject("sentTimeText"));
+                    if (time.isEmpty()) time = readRuns(nr.optJSONObject("subtitle"));
+                    String thumb = extractLastDirectThumb(nr.optJSONObject("videoThumbnail"));
+                    if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("thumbnail"));
+                    if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("channelThumbnail"));
+                    JSONObject nav = nr.optJSONObject("navigationEndpoint");
+                    String browseId = "";
+                    String videoId = "";
+                    if (nav != null) {
+                        JSONObject be = nav.optJSONObject("browseEndpoint");
+                        if (be != null) browseId = be.optString("browseId", "");
+                        JSONObject we = nav.optJSONObject("watchEndpoint");
+                        if (we != null) videoId = we.optString("videoId", "");
+                    }
+                    boolean read = nr.optBoolean("read", true);
+                    if (!msg.isEmpty() && (!filterComments || !isCommentOrSocialSpam(msg))) {
+                        out.add(new YtmNotification(msg, time, thumb, browseId, videoId, read));
+                    }
                 }
             }
+
+            // Support musicResponsiveListItemRenderer inside YTM notification browse pages
+            JSONObject mrlir = o.optJSONObject("musicResponsiveListItemRenderer");
+            if (mrlir != null) {
+                YtmItem item = parseResponsiveItem(mrlir);
+                if (item != null && !item.title.isEmpty()) {
+                    out.add(new YtmNotification(item.title, item.subtitle, item.thumbUrl, item.browseId, item.videoId, true));
+                }
+            }
+
             JSONArray names = o.names();
             if (names != null) {
                 for (int i = 0; i < names.length(); i++) {
