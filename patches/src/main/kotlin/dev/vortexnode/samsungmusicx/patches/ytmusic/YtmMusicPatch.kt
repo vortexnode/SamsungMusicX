@@ -7,9 +7,11 @@ import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import dev.vortexnode.samsungmusicx.patches.shared.STOCK_PACKAGE_NAME
@@ -38,7 +40,16 @@ private val ytMusicResourcePatch = resourcePatch(
                     val activity = doc.createElement("activity").apply {
                         setAttributeNS(ANDROID_NS, "android:name", actName)
                         setAttributeNS(ANDROID_NS, "android:exported", "false")
-                        setAttributeNS(ANDROID_NS, "android:theme", "@android:style/Theme.DeviceDefault.NoActionBar")
+                        setAttributeNS(
+                            ANDROID_NS,
+                            "android:theme",
+                            "@android:style/Theme.DeviceDefault.DayNight.NoActionBar",
+                        )
+                        setAttributeNS(
+                            ANDROID_NS,
+                            "android:configChanges",
+                            "orientation|screenSize|screenLayout|smallestScreenSize",
+                        )
                     }
                     app.appendChild(activity)
                 }
@@ -201,7 +212,121 @@ val ytMusicHomePatch = bytecodePatch(
         if (!hookedUri || !hookedPath) {
             throw PatchException("Failed to hook MediaPlayer.setDataSource in n.invokeSuspend (uri=$hookedUri, path=$hookedPath)")
         }
+
+        // 6. Unhide Heart & Add-to-Playlist controls for YTM tracks without affecting DlnaImageUrl
+        val favControllerClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/v3/e;")
+        val favCheckMethod = favControllerClass.methods.firstOrNull { method ->
+            method.name == "e" &&
+                method.parameterTypes.size == 1 &&
+                method.parameterTypes[0].toString() == "Lcom/samsung/android/app/musiclibrary/core/service/v3/aidl/model/d;"
+        } ?: throw PatchException("Could not find player/v3/e.e(d)")
+        if (unhideDlnaControlsInMethod(favCheckMethod) == 0) {
+            throw PatchException("Failed to hook Dlna check in player/v3/e.e")
+        }
+
+        val activityRunnableClass = mutableClassDefBy("Landroidx/activity/h;")
+        val runMethod = activityRunnableClass.methods.firstOrNull { it.name == "run" && it.parameterTypes.isEmpty() }
+            ?: throw PatchException("Could not find androidx/activity/h.run()")
+        if (unhideDlnaControlsInMethod(runMethod) < 2) {
+            throw PatchException("Failed to hook both Dlna UI checks in androidx/activity/h.run")
+        }
+
+        // 7. Forward active MediaMetadata and PlaybackState from session/i to YtmBridge for Mini-Player
+        val sessionClass = mutableClassDefBy("Lcom/samsung/android/app/music/ui/player/service/session/i;")
+        val sessionInit = sessionClass.methods.firstOrNull { it.name == "<init>" }
+            ?: throw PatchException("Could not find session/i.<init>")
+        sessionInit.addInstructions(
+            0,
+            """
+            invoke-static { p1 }, $YTM_BRIDGE->initContext(Landroid/content/Context;)V
+            """.trimIndent(),
+        )
+
+        var metadataHooks = 0
+        var stateHooks = 0
+        for (method in sessionClass.methods) {
+            val mInsns = method.instructions.toList()
+            for (i in mInsns.indices.reversed()) {
+                val insn = mInsns[i]
+                if (insn.opcode != Opcode.INVOKE_VIRTUAL) continue
+                val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (ref.definingClass != "Landroid/support/v4/media/session/s;") continue
+                val five = insn as? FiveRegisterInstruction ?: continue
+                val argReg = "v${five.registerD}"
+                if (ref.name == "P" &&
+                    ref.parameterTypes.size == 1 &&
+                    ref.parameterTypes[0].toString() == "Landroid/support/v4/media/MediaMetadataCompat;"
+                ) {
+                    method.addInstructions(
+                        i,
+                        """
+                        invoke-static { $argReg }, $YTM_BRIDGE->onMediaMetadata(Ljava/lang/Object;)V
+                        """.trimIndent(),
+                    )
+                    metadataHooks++
+                } else if (ref.name == "Q" &&
+                    ref.parameterTypes.size == 1 &&
+                    ref.parameterTypes[0].toString() == "Landroid/support/v4/media/session/PlaybackStateCompat;"
+                ) {
+                    method.addInstructions(
+                        i,
+                        """
+                        invoke-static { $argReg }, $YTM_BRIDGE->onPlaybackState(Ljava/lang/Object;)V
+                        """.trimIndent(),
+                    )
+                    stateHooks++
+                }
+            }
+        }
+        if (metadataHooks == 0 || stateHooks == 0) {
+            throw PatchException("Failed to hook session/i metadata=$metadataHooks state=$stateHooks")
+        }
     }
+}
+
+private fun unhideDlnaControlsInMethod(method: MutableMethod): Int {
+    val insns = method.instructions.toList()
+    var count = 0
+    for (i in insns.indices.reversed()) {
+        val insn = insns[i]
+        if (insn.opcode != Opcode.INVOKE_STATIC) continue
+        val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+        if (ref.definingClass != "Lcom/bumptech/glide/e;" || ref.name != "S") continue
+        if (i + 1 >= insns.size || insns[i + 1].opcode != Opcode.MOVE_RESULT) continue
+        val resReg = "v${(insns[i + 1] as OneRegisterInstruction).registerA}"
+
+        var getLongIdx = -1
+        var metaReg = ""
+        for (j in (i - 1) downTo maxOf(0, i - 8)) {
+            val prev = insns[j]
+            if (prev.opcode == Opcode.INVOKE_VIRTUAL) {
+                val pRef = (prev as? ReferenceInstruction)?.reference as? MethodReference
+                if (pRef?.definingClass == "Landroid/media/MediaMetadata;" && pRef.name == "getLong") {
+                    val five = prev as? FiveRegisterInstruction ?: continue
+                    getLongIdx = j
+                    metaReg = "v${five.registerC}"
+                    break
+                }
+            }
+        }
+        if (getLongIdx < 0) continue
+
+        method.addInstructions(
+            i + 2,
+            """
+            invoke-static { $resReg }, $YTM_BRIDGE->unhideIfMarkedYtm(Z)Z
+            move-result $resReg
+            """.trimIndent(),
+        )
+        method.addInstructions(
+            getLongIdx,
+            """
+            invoke-static { $metaReg }, $YTM_BRIDGE->markIfYtmMediaMetadata(Landroid/media/MediaMetadata;)V
+            """.trimIndent(),
+        )
+        count++
+    }
+    return count
 }
 
 private fun hasActivity(app: Element, name: String): Boolean {

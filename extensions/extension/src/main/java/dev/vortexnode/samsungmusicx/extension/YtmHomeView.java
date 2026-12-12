@@ -3,6 +3,7 @@ package dev.vortexnode.samsungmusicx.extension;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -38,13 +39,62 @@ public final class YtmHomeView {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final LruCache<String, Bitmap> THUMB_CACHE = new LruCache<>(80);
 
+    private static final class Palette {
+        final boolean dark;
+        final int bg;
+        final int cardBg;
+        final int pillBg;
+        final int chipBg;
+        final int activeChipBg;
+        final int activeChipText;
+        final int primaryText;
+        final int secondaryText;
+        final int signedInText;
+        final int dialogTheme;
+
+        Palette(boolean dark) {
+            this.dark = dark;
+            if (dark) {
+                bg = Color.parseColor("#010101");
+                cardBg = Color.parseColor("#17171A");
+                pillBg = Color.parseColor("#27272D");
+                chipBg = Color.parseColor("#232329");
+                activeChipBg = Color.WHITE;
+                activeChipText = Color.BLACK;
+                primaryText = Color.WHITE;
+                secondaryText = Color.parseColor("#9A9AA3");
+                signedInText = Color.parseColor("#6EE7B7");
+                dialogTheme = android.R.style.Theme_DeviceDefault_Dialog_Alert;
+            } else {
+                bg = Color.parseColor("#F6F6F8");
+                cardBg = Color.parseColor("#FFFFFF");
+                pillBg = Color.parseColor("#E9E9EE");
+                chipBg = Color.parseColor("#E9E9EE");
+                activeChipBg = Color.parseColor("#121214");
+                activeChipText = Color.WHITE;
+                primaryText = Color.parseColor("#121214");
+                secondaryText = Color.parseColor("#6E6E77");
+                signedInText = Color.parseColor("#059669");
+                dialogTheme = android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+            }
+        }
+    }
+
     private YtmHomeView() {
+    }
+
+    private static boolean isDarkMode(Context context) {
+        if (context == null) return true;
+        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mode == Configuration.UI_MODE_NIGHT_YES;
     }
 
     public static View createView(Context context) {
         boolean ru = isRu();
+        Palette pal = new Palette(isDarkMode(context));
+
         ScrollView scroll = new ScrollView(context);
-        scroll.setBackgroundColor(Color.parseColor("#010101"));
+        scroll.setBackgroundColor(pal.bg);
         scroll.setFillViewport(true);
 
         LinearLayout root = new LinearLayout(context);
@@ -53,7 +103,7 @@ public final class YtmHomeView {
 
         LinearLayout headerCard = new LinearLayout(context);
         headerCard.setOrientation(LinearLayout.VERTICAL);
-        headerCard.setBackground(roundedBg(Color.parseColor("#17171A"), dp(context, 18)));
+        headerCard.setBackground(roundedBg(pal.cardBg, dp(context, 18)));
         headerCard.setPadding(dp(context, 16), dp(context, 14), dp(context, 16), dp(context, 14));
 
         LinearLayout titleRow = new LinearLayout(context);
@@ -72,7 +122,7 @@ public final class YtmHomeView {
 
         TextView brand = new TextView(context);
         brand.setText("YouTube Music");
-        brand.setTextColor(Color.WHITE);
+        brand.setTextColor(pal.primaryText);
         brand.setTextSize(18f);
         brand.setTypeface(null, Typeface.BOLD);
         titleRow.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -92,8 +142,8 @@ public final class YtmHomeView {
         actLp.topMargin = dp(context, 12);
 
         TextView authBtn = makePillButton(context, "", Color.parseColor("#FF0033"), Color.WHITE);
-        TextView linkBtn = makePillButton(context, ru ? "По ссылке" : "Open URL", Color.parseColor("#27272D"), Color.WHITE);
-        TextView refreshBtn = makePillButton(context, ru ? "Обновить" : "Refresh", Color.parseColor("#27272D"), Color.WHITE);
+        TextView linkBtn = makePillButton(context, ru ? "По ссылке" : "Open URL", pal.pillBg, pal.primaryText);
+        TextView refreshBtn = makePillButton(context, ru ? "Обновить" : "Refresh", pal.pillBg, pal.primaryText);
 
         LinearLayout.LayoutParams btnLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         btnLp1.rightMargin = dp(context, 8);
@@ -145,10 +195,11 @@ public final class YtmHomeView {
         Runnable updateHeaderState = () -> {
             boolean loggedIn = YtmAuthStore.isLoggedIn(context);
             statusView.setText(loggedIn ? (ru ? "Вход выполнен" : "Signed in") : (ru ? "Гость" : "Guest"));
-            statusView.setTextColor(loggedIn ? Color.parseColor("#6EE7B7") : Color.parseColor("#9A9AA3"));
+            statusView.setTextColor(loggedIn ? pal.signedInText : pal.secondaryText);
             authBtn.setText(loggedIn ? (ru ? "Выйти" : "Sign out") : (ru ? "Войти в Google" : "Sign in"));
+            authBtn.setTextColor(loggedIn ? pal.primaryText : Color.WHITE);
             authBtn.setBackground(roundedBg(
-                    loggedIn ? Color.parseColor("#2A2A32") : Color.parseColor("#FF0033"),
+                    loggedIn ? pal.pillBg : Color.parseColor("#FF0033"),
                     dp(context, 20)
             ));
         };
@@ -183,19 +234,20 @@ public final class YtmHomeView {
                         if (fError != null && (fHome == null || fHome.sections.isEmpty())) {
                             TextView err = new TextView(context);
                             err.setText((ru ? "Не удалось загрузить ленту: " : "Failed to load feed: ") + fError);
-                            err.setTextColor(Color.parseColor("#F87171"));
+                            err.setTextColor(Color.parseColor("#EF4444"));
                             err.setPadding(dp(context, 8), dp(context, 16), dp(context, 8), dp(context, 16));
                             feedContainer.addView(err);
                             return;
                         }
 
                         if (fHome != null && !fHome.chips.isEmpty()) {
-                            renderChips(context, chipRow, fHome.chips, activeChipParams, this);
+                            renderChips(context, pal, chipRow, fHome.chips, activeChipParams, this);
                         }
 
                         if (fPlaylists != null && !fPlaylists.isEmpty()) {
                             addCarouselSection(
                                     context,
+                                    pal,
                                     feedContainer,
                                     ru ? "Мои плейлисты и избранное" : "My playlists & likes",
                                     fPlaylists
@@ -204,7 +256,7 @@ public final class YtmHomeView {
 
                         if (fHome != null) {
                             for (YtmApiClient.YtmSection sec : fHome.sections) {
-                                addCarouselSection(context, feedContainer, sec.title, sec.items);
+                                addCarouselSection(context, pal, feedContainer, sec.title, sec.items);
                             }
                         }
                     });
@@ -224,7 +276,7 @@ public final class YtmHomeView {
             }
         });
 
-        linkBtn.setOnClickListener(v -> showOpenUrlDialog(context));
+        linkBtn.setOnClickListener(v -> showOpenUrlDialog(context, pal));
         refreshBtn.setOnClickListener(v -> loadFeed.run());
 
         scroll.addView(root);
@@ -247,6 +299,7 @@ public final class YtmHomeView {
 
     private static void renderChips(
             Context context,
+            Palette pal,
             LinearLayout chipRow,
             List<YtmApiClient.YtmChip> chips,
             String[] activeChipParams,
@@ -258,8 +311,8 @@ public final class YtmHomeView {
         TextView allChip = makePillButton(
                 context,
                 ru ? "Главная" : "Home",
-                activeChipParams[0] == null ? Color.WHITE : Color.parseColor("#232329"),
-                activeChipParams[0] == null ? Color.BLACK : Color.WHITE
+                activeChipParams[0] == null ? pal.activeChipBg : pal.chipBg,
+                activeChipParams[0] == null ? pal.activeChipText : pal.primaryText
         );
         LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -277,8 +330,8 @@ public final class YtmHomeView {
             TextView tv = makePillButton(
                     context,
                     chip.title,
-                    selected ? Color.WHITE : Color.parseColor("#232329"),
-                    selected ? Color.BLACK : Color.WHITE
+                    selected ? pal.activeChipBg : pal.chipBg,
+                    selected ? pal.activeChipText : pal.primaryText
             );
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -295,6 +348,7 @@ public final class YtmHomeView {
 
     private static void addCarouselSection(
             Context context,
+            Palette pal,
             LinearLayout parent,
             String title,
             List<YtmApiClient.YtmItem> items
@@ -304,7 +358,7 @@ public final class YtmHomeView {
         if (title != null && !title.isEmpty()) {
             TextView hdr = new TextView(context);
             hdr.setText(title);
-            hdr.setTextColor(Color.WHITE);
+            hdr.setTextColor(pal.primaryText);
             hdr.setTextSize(17f);
             hdr.setTypeface(null, Typeface.BOLD);
             LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
@@ -330,7 +384,7 @@ public final class YtmHomeView {
 
             ImageView img = new ImageView(context);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            img.setBackground(roundedBg(Color.parseColor("#1D1D22"), dp(context, 14)));
+            img.setBackground(roundedBg(pal.cardBg, dp(context, 14)));
             img.setClipToOutline(true);
             LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(dp(context, 134), dp(context, 134));
             imgLp.bottomMargin = dp(context, 6);
@@ -342,7 +396,7 @@ public final class YtmHomeView {
 
             TextView t = new TextView(context);
             t.setText(item.title);
-            t.setTextColor(Color.WHITE);
+            t.setTextColor(pal.primaryText);
             t.setTextSize(13f);
             t.setTypeface(null, Typeface.BOLD);
             t.setMaxLines(2);
@@ -352,7 +406,7 @@ public final class YtmHomeView {
             if (!item.subtitle.isEmpty()) {
                 TextView sub = new TextView(context);
                 sub.setText(item.subtitle);
-                sub.setTextColor(Color.parseColor("#9A9AA3"));
+                sub.setTextColor(pal.secondaryText);
                 sub.setTextSize(11f);
                 sub.setMaxLines(1);
                 sub.setEllipsize(TextUtils.TruncateAt.END);
@@ -387,11 +441,10 @@ public final class YtmHomeView {
             NET_EXEC.execute(() -> YtmTrackStore.playSingleTrack(context, item));
             return;
         }
-        boolean ru = isRu();
         Toast.makeText(context, item.title, Toast.LENGTH_SHORT).show();
     }
 
-    private static void showOpenUrlDialog(Context context) {
+    private static void showOpenUrlDialog(Context context, Palette pal) {
         boolean ru = isRu();
         EditText input = new EditText(context);
         input.setHint("https://music.youtube.com/playlist?list=...");
@@ -403,7 +456,7 @@ public final class YtmHomeView {
         box.setPadding(pad, dp(context, 10), pad, 0);
         box.addView(input);
 
-        new AlertDialog.Builder(context, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        new AlertDialog.Builder(context, pal.dialogTheme)
                 .setTitle(ru ? "Открыть плейлист YT Music" : "Open YT Music playlist")
                 .setView(box)
                 .setPositiveButton(ru ? "Открыть" : "Open", (d, w) -> {

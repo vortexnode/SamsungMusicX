@@ -21,7 +21,9 @@ import java.util.Set;
 
 public final class YtmApiClient {
 
-    private static final String BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
+    private static final String API_BASE = "https://music.youtube.com/youtubei/v1/";
+    private static final String BROWSE_URL = API_BASE + "browse?prettyPrint=false";
+    private static final String EDIT_PLAYLIST_URL = API_BASE + "browse/edit_playlist?prettyPrint=false";
     private static final String ORIGIN = "https://music.youtube.com";
     private static final String CLIENT_NAME = "WEB_REMIX";
     private static final String CLIENT_VERSION = "1.20241204.01.00";
@@ -178,6 +180,66 @@ public final class YtmApiClient {
         return new YtmPlaylistResult(title.isEmpty() ? "YouTube Music" : title, thumbUrl, tracks);
     }
 
+    public static boolean likeVideo(Context context, String videoId, String status) throws IOException {
+        if (context == null || videoId == null || videoId.isEmpty()) return false;
+        if (!YtmAuthStore.isLoggedIn(context)) {
+            throw new IOException("Sign in required");
+        }
+        String endpoint;
+        if ("LIKE".equalsIgnoreCase(status)) {
+            endpoint = "like/like";
+        } else if ("DISLIKE".equalsIgnoreCase(status)) {
+            endpoint = "like/dislike";
+        } else {
+            endpoint = "like/removelike";
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            JSONObject target = new JSONObject();
+            target.put("videoId", videoId);
+            body.put("target", target);
+            postInnerTube(context, API_BASE + endpoint + "?prettyPrint=false", body);
+            return true;
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
+    public static boolean addVideoToPlaylist(Context context, String playlistIdOrBrowseId, String videoId) throws IOException {
+        if (context == null || playlistIdOrBrowseId == null || playlistIdOrBrowseId.isEmpty()
+                || videoId == null || videoId.isEmpty()) {
+            return false;
+        }
+        if (!YtmAuthStore.isLoggedIn(context)) {
+            throw new IOException("Sign in required");
+        }
+        String cleanId = playlistIdOrBrowseId.trim();
+        if (cleanId.startsWith("VL")) {
+            cleanId = cleanId.substring(2);
+        }
+        try {
+            JSONObject body = new JSONObject();
+            body.put("context", buildContextJson());
+            body.put("playlistId", cleanId);
+            JSONObject action = new JSONObject();
+            action.put("action", "ACTION_ADD_VIDEO");
+            action.put("addedVideoId", videoId);
+            JSONArray actions = new JSONArray();
+            actions.put(action);
+            body.put("actions", actions);
+            JSONObject resp = postInnerTube(context, EDIT_PLAYLIST_URL, body);
+            String st = resp == null ? "" : resp.optString("status", "");
+            return st.isEmpty() || "STATUS_SUCCEEDED".equals(st);
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
     public static String resolveBrowseId(String input) {
         if (input == null) return "";
         String s = input.trim();
@@ -202,21 +264,24 @@ public final class YtmApiClient {
         return s;
     }
 
+    private static JSONObject buildContextJson() throws Exception {
+        JSONObject client = new JSONObject();
+        client.put("clientName", CLIENT_NAME);
+        client.put("clientVersion", CLIENT_VERSION);
+        String lang = Locale.getDefault().getLanguage();
+        client.put("hl", (lang == null || lang.isEmpty()) ? "en" : lang);
+        String country = Locale.getDefault().getCountry();
+        client.put("gl", (country == null || country.isEmpty()) ? "US" : country);
+
+        JSONObject ctx = new JSONObject();
+        ctx.put("client", client);
+        return ctx;
+    }
+
     private static JSONObject postBrowse(Context context, String browseId, String params, String continuation) throws IOException {
         try {
-            JSONObject client = new JSONObject();
-            client.put("clientName", CLIENT_NAME);
-            client.put("clientVersion", CLIENT_VERSION);
-            String lang = Locale.getDefault().getLanguage();
-            client.put("hl", (lang == null || lang.isEmpty()) ? "en" : lang);
-            String country = Locale.getDefault().getCountry();
-            client.put("gl", (country == null || country.isEmpty()) ? "US" : country);
-
-            JSONObject ctx = new JSONObject();
-            ctx.put("client", client);
-
             JSONObject body = new JSONObject();
-            body.put("context", ctx);
+            body.put("context", buildContextJson());
             if (continuation != null && !continuation.isEmpty()) {
                 body.put("continuation", continuation);
             } else if (browseId != null && !browseId.isEmpty()) {
@@ -225,8 +290,17 @@ public final class YtmApiClient {
                     body.put("params", params);
                 }
             }
+            return postInnerTube(context, BROWSE_URL, body);
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
 
-            HttpURLConnection conn = (HttpURLConnection) new URL(BROWSE_URL).openConnection();
+    private static JSONObject postInnerTube(Context context, String url, JSONObject body) throws IOException {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(20000);
@@ -376,7 +450,27 @@ public final class YtmApiClient {
         if (flex == null || flex.length() == 0) return null;
         String title = readFlexColumn(flex.optJSONObject(0));
         if (title.isEmpty()) return null;
-        String subtitle = flex.length() > 1 ? readFlexColumn(flex.optJSONObject(1)) : "";
+        StringBuilder subSb = new StringBuilder();
+        for (int i = 1; i < flex.length(); i++) {
+            String part = readFlexColumn(flex.optJSONObject(i));
+            if (!part.isEmpty()) {
+                if (subSb.length() > 0) subSb.append(" \u2022 ");
+                subSb.append(part);
+            }
+        }
+        String fixed = "";
+        JSONArray fixedCols = o.optJSONArray("fixedColumns");
+        if (fixedCols != null && fixedCols.length() > 0) {
+            JSONObject fc0 = fixedCols.optJSONObject(0);
+            if (fc0 != null && fc0.optJSONObject("musicResponsiveListItemFixedColumnRenderer") != null) {
+                fixed = readRuns(fc0.optJSONObject("musicResponsiveListItemFixedColumnRenderer").optJSONObject("text"));
+            }
+        }
+        if (!fixed.isEmpty()) {
+            if (subSb.length() > 0) subSb.append(" \u2022 ");
+            subSb.append(fixed);
+        }
+        String subtitle = subSb.toString();
 
         String videoId = optPath(
                 o,
