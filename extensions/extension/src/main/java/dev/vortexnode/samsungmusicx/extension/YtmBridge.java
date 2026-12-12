@@ -1,5 +1,7 @@
 package dev.vortexnode.samsungmusicx.extension;
 
+import android.content.Context;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -55,5 +57,38 @@ public final class YtmBridge {
             return null;
         }
         return YtmHomeView.createView(inflater.getContext());
+    }
+
+    public static Uri resolvePlaybackUri(Context context, Uri uri) {
+        if (uri == null) return null;
+        if ("ytm".equalsIgnoreCase(uri.getScheme())) {
+            String videoId = uri.getHost();
+            if (videoId == null || videoId.isEmpty()) {
+                String raw = uri.toString();
+                if (raw.startsWith("ytm://")) {
+                    videoId = raw.substring(6);
+                }
+            }
+            if (videoId != null && !videoId.isEmpty()) {
+                String streamUrl = YtmStreamProxy.getStreamUrl(context, videoId);
+                if (!streamUrl.isEmpty()) {
+                    return Uri.parse(streamUrl);
+                }
+            }
+        }
+        return uri;
+    }
+
+    public static String resolvePlaybackPath(String path) {
+        if (path != null && path.startsWith("ytm://")) {
+            String videoId = path.substring(6);
+            if (!videoId.isEmpty()) {
+                String streamUrl = YtmStreamProxy.getStreamUrl(null, videoId);
+                if (!streamUrl.isEmpty()) {
+                    return streamUrl;
+                }
+            }
+        }
+        return path;
     }
 }

@@ -2,10 +2,13 @@ package dev.vortexnode.samsungmusicx.extension;
 
 import android.app.Activity;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -105,6 +108,27 @@ public class YtmAuthActivity extends Activity {
                 0,
                 1f
         ));
+
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = 0;
+            int bottom = 0;
+            int left = 0;
+            int right = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                top = sys.top;
+                bottom = sys.bottom;
+                left = sys.left;
+                right = sys.right;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+            }
+            v.setPadding(left, top, right, bottom);
+            return insets;
+        });
 
         setContentView(root);
         webView.loadUrl(LOGIN_URL);

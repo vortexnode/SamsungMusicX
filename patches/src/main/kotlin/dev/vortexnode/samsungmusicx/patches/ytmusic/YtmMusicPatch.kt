@@ -9,6 +9,9 @@ import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import dev.vortexnode.samsungmusicx.patches.shared.STOCK_PACKAGE_NAME
 import dev.vortexnode.samsungmusicx.patches.shared.TARGET_VERSION
 import org.w3c.dom.Element
@@ -19,12 +22,14 @@ private const val YTM_AUTH_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.Yt
 private const val YTM_PLAYLIST_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmPlaylistActivity"
 
 private val ytMusicResourcePatch = resourcePatch(
-    description = "Registers YtmAuthActivity and YtmPlaylistActivity in AndroidManifest.xml.",
+    description = "Registers YtmAuthActivity and YtmPlaylistActivity in AndroidManifest.xml and enables localhost cleartext traffic.",
 ) {
     execute {
         document("AndroidManifest.xml").use { doc ->
             val app = doc.getElementsByTagName("application").item(0) as? Element
                 ?: throw PatchException("Could not find <application> in AndroidManifest.xml")
+
+            app.setAttributeNS(ANDROID_NS, "android:usesCleartextTraffic", "true")
 
             for (actName in listOf(YTM_AUTH_ACTIVITY, YTM_PLAYLIST_ACTIVITY)) {
                 if (!hasActivity(app, actName)) {
@@ -43,7 +48,7 @@ private val ytMusicResourcePatch = resourcePatch(
 @Suppress("unused")
 val ytMusicHomePatch = bytecodePatch(
     name = "YouTube Music tab",
-    description = "Adds a native YT Music tab next to Spotify with Google sign-in, personalized home feed, playlists, likes, and playlist link opening.",
+    description = "Adds a native YT Music tab next to Spotify with Google sign-in, personalized home feed, playlists, likes, link opening, and native playback.",
 ) {
     compatibleWith(
         Compatibility(
@@ -147,6 +152,53 @@ val ytMusicHomePatch = bytecodePatch(
             nop
             """.trimIndent(),
         )
+
+        // 5. Rewrite ytm://<videoId> URIs/paths to local HTTP proxy in MediaPlayer.setDataSource
+        val mediaSourceClass = mutableClassDefBy("Lcom/samsung/android/app/music/repository/player/source/media/n;")
+        val invokeSuspend = mediaSourceClass.methods.firstOrNull { it.name == "invokeSuspend" }
+            ?: throw PatchException("Could not find n.invokeSuspend")
+
+        val insns = invokeSuspend.instructions.toList()
+        var hookedUri = false
+        var hookedPath = false
+        for (i in insns.indices.reversed()) {
+            val insn = insns[i]
+            if (insn.opcode != Opcode.INVOKE_VIRTUAL) continue
+            val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+            if (ref.definingClass != "Landroid/media/MediaPlayer;" || ref.name != "setDataSource") continue
+            val five = insn as? FiveRegisterInstruction ?: continue
+
+            if (ref.parameterTypes.size == 2 &&
+                ref.parameterTypes[0].toString() == "Landroid/content/Context;" &&
+                ref.parameterTypes[1].toString() == "Landroid/net/Uri;"
+            ) {
+                val ctxReg = "v${five.registerD}"
+                val uriReg = "v${five.registerE}"
+                invokeSuspend.addInstructions(
+                    i,
+                    """
+                    invoke-static { $ctxReg, $uriReg }, $YTM_BRIDGE->resolvePlaybackUri(Landroid/content/Context;Landroid/net/Uri;)Landroid/net/Uri;
+                    move-result-object $uriReg
+                    """.trimIndent(),
+                )
+                hookedUri = true
+            } else if (ref.parameterTypes.size == 1 &&
+                ref.parameterTypes[0].toString() == "Ljava/lang/String;"
+            ) {
+                val pathReg = "v${five.registerD}"
+                invokeSuspend.addInstructions(
+                    i,
+                    """
+                    invoke-static { $pathReg }, $YTM_BRIDGE->resolvePlaybackPath(Ljava/lang/String;)Ljava/lang/String;
+                    move-result-object $pathReg
+                    """.trimIndent(),
+                )
+                hookedPath = true
+            }
+        }
+        if (!hookedUri || !hookedPath) {
+            throw PatchException("Failed to hook MediaPlayer.setDataSource in n.invokeSuspend (uri=$hookedUri, path=$hookedPath)")
+        }
     }
 }
 

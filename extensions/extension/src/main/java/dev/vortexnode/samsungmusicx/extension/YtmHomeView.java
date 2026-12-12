@@ -228,14 +228,16 @@ public final class YtmHomeView {
         refreshBtn.setOnClickListener(v -> loadFeed.run());
 
         scroll.addView(root);
-        scroll.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(View v) {
-                updateHeaderState.run();
-            }
-
-            @Override
-            public void onViewDetachedFromWindow(View v) {
+        final boolean[] lastLogged = {YtmAuthStore.isLoggedIn(context)};
+        scroll.getViewTreeObserver().addOnWindowFocusChangeListener(hasFocus -> {
+            if (hasFocus) {
+                boolean nowLogged = YtmAuthStore.isLoggedIn(context);
+                if (nowLogged != lastLogged[0]) {
+                    lastLogged[0] = nowLogged;
+                    loadFeed.run();
+                } else {
+                    updateHeaderState.run();
+                }
             }
         });
 
@@ -378,12 +380,14 @@ public final class YtmHomeView {
             context.startActivity(i);
             return;
         }
+        if (!item.videoId.isEmpty()) {
+            boolean ru = isRu();
+            Toast.makeText(context, (ru ? "Включаю: " : "Playing: ") + item.title, Toast.LENGTH_SHORT).show();
+            NET_EXEC.execute(() -> YtmTrackStore.playSingleTrack(context, item));
+            return;
+        }
         boolean ru = isRu();
-        Toast.makeText(
-                context,
-                item.title + (ru ? " (стриминг трека добавим на следующем шаге)" : " (streaming coming in next step)"),
-                Toast.LENGTH_SHORT
-        ).show();
+        Toast.makeText(context, item.title, Toast.LENGTH_SHORT).show();
     }
 
     private static void showOpenUrlDialog(Context context) {

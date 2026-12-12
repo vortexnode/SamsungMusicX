@@ -3,7 +3,10 @@ package dev.vortexnode.samsungmusicx.extension;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -11,7 +14,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.view.WindowInsets;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -36,7 +39,8 @@ public final class YtmPlaylistActivity extends Activity {
     private TextView subtitleView;
     private ProgressBar progressBar;
     private LinearLayout listContainer;
-    private Button importBtn;
+    private TextView playAllBtn;
+    private TextView importBtn;
     private YtmApiClient.YtmPlaylistResult currentResult;
 
     @Override
@@ -55,6 +59,14 @@ public final class YtmPlaylistActivity extends Activity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(Color.parseColor("#17171A"));
         topBar.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        TextView backBtn = new TextView(this);
+        backBtn.setText("\u2190");
+        backBtn.setTextColor(Color.WHITE);
+        backBtn.setTextSize(19f);
+        backBtn.setPadding(dp(2), dp(4), dp(12), dp(4));
+        backBtn.setOnClickListener(v -> finish());
+        topBar.addView(backBtn);
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
@@ -75,9 +87,18 @@ public final class YtmPlaylistActivity extends Activity {
 
         topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        importBtn = new Button(this);
-        importBtn.setText(ru ? "В библиотеку" : "Import");
-        importBtn.setEnabled(false);
+        playAllBtn = makePill(ru ? "Слушать" : "Play", Color.parseColor("#FF0033"));
+        playAllBtn.setVisibility(View.GONE);
+        playAllBtn.setOnClickListener(v -> playFromIndex(0));
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        playLp.rightMargin = dp(8);
+        topBar.addView(playAllBtn, playLp);
+
+        importBtn = makePill(ru ? "В библиотеку" : "Import", Color.parseColor("#2A2A32"));
+        importBtn.setVisibility(View.GONE);
         importBtn.setOnClickListener(v -> importIntoSamsungMusic());
         topBar.addView(importBtn);
 
@@ -109,6 +130,27 @@ public final class YtmPlaylistActivity extends Activity {
                 1f
         ));
 
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = 0;
+            int bottom = 0;
+            int left = 0;
+            int right = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets sys = insets.getInsets(WindowInsets.Type.systemBars());
+                top = sys.top;
+                bottom = sys.bottom;
+                left = sys.left;
+                right = sys.right;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+            }
+            v.setPadding(left, top, right, bottom);
+            return insets;
+        });
+
         setContentView(root);
         loadPlaylist(browseId);
     }
@@ -123,6 +165,20 @@ public final class YtmPlaylistActivity extends Activity {
         return "ru".equalsIgnoreCase(Locale.getDefault().getLanguage());
     }
 
+    private TextView makePill(String label, int bgColor) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(12f);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setPadding(dp(12), dp(7), dp(12), dp(7));
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(bgColor);
+        gd.setCornerRadius(dp(16));
+        tv.setBackground(gd);
+        return tv;
+    }
+
     private void loadPlaylist(String browseId) {
         boolean ru = isRu();
         executor.execute(() -> {
@@ -133,7 +189,9 @@ public final class YtmPlaylistActivity extends Activity {
                     currentResult = res;
                     headerTitle.setText(res.title);
                     subtitleView.setText((ru ? "Треков: " : "Tracks: ") + res.tracks.size());
-                    importBtn.setEnabled(!res.tracks.isEmpty());
+                    boolean hasTracks = !res.tracks.isEmpty();
+                    playAllBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
+                    importBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
                     renderTracks(res.tracks);
                 });
             } catch (Exception e) {
@@ -148,10 +206,14 @@ public final class YtmPlaylistActivity extends Activity {
     private void renderTracks(List<YtmApiClient.YtmItem> tracks) {
         listContainer.removeAllViews();
         for (int i = 0; i < tracks.size(); i++) {
+            final int idx = i;
             YtmApiClient.YtmItem item = tracks.get(i);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.VERTICAL);
-            row.setBackgroundColor(Color.parseColor("#141418"));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#141418"));
+            bg.setCornerRadius(dp(12));
+            row.setBackground(bg);
             row.setPadding(dp(14), dp(10), dp(14), dp(10));
 
             TextView t = new TextView(this);
@@ -172,6 +234,8 @@ public final class YtmPlaylistActivity extends Activity {
                 row.addView(sub);
             }
 
+            row.setOnClickListener(v -> playFromIndex(idx));
+
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -179,6 +243,22 @@ public final class YtmPlaylistActivity extends Activity {
             lp.bottomMargin = dp(8);
             listContainer.addView(row, lp);
         }
+    }
+
+    private void playFromIndex(int index) {
+        if (currentResult == null || currentResult.tracks.isEmpty()) return;
+        boolean ru = isRu();
+        Toast.makeText(this, ru ? "Запускаю воспроизведение..." : "Starting playback...", Toast.LENGTH_SHORT).show();
+        executor.execute(() -> {
+            int count = YtmTrackStore.playTracks(this, currentResult.tracks, currentResult.title, index);
+            if (count == 0) {
+                mainHandler.post(() -> Toast.makeText(
+                        this,
+                        ru ? "Не удалось запустить трек" : "Could not play track",
+                        Toast.LENGTH_SHORT
+                ).show());
+            }
+        });
     }
 
     private void importIntoSamsungMusic() {
@@ -201,34 +281,31 @@ public final class YtmPlaylistActivity extends Activity {
         executor.execute(() -> {
             List<ImportParser.ParsedEntry> entries = new ArrayList<>();
             for (YtmApiClient.YtmItem item : currentResult.tracks) {
-                String artist = item.subtitle;
-                int dot = artist.indexOf(" \u2022 ");
-                if (dot > 0) {
-                    artist = artist.substring(0, dot).trim();
+                entries.add(new ImportParser.ParsedEntry(item.subtitle, item.title));
+            }
+            TrackMatcher.MatchReport report = TrackMatcher.matchTracks(this, entries);
+            int affected = 0;
+            if (!report.matchedTrackIds.isEmpty()) {
+                if (choice == 0) {
+                    affected = MusicImporter.importPlaylist(this, currentResult.title, report.matchedTrackIds);
+                } else if (choice == 1) {
+                    affected = MusicImporter.importFavoriteTracks(this, report.matchedTrackIds);
+                } else {
+                    affected = MusicImporter.importQueue(this, report.matchedTrackIds);
                 }
-                entries.add(new ImportParser.ParsedEntry(item.title, artist, "", ""));
             }
-            TrackMatcher.MatchResult mr = TrackMatcher.matchTracks(this, entries);
-            int imported = 0;
-            if (choice == 0) {
-                imported = MusicImporter.importPlaylist(this, currentResult.title, mr.matchedTrackIds);
-            } else if (choice == 1) {
-                imported = MusicImporter.importFavoriteTracks(this, mr.matchedTrackIds);
-            } else if (choice == 2) {
-                imported = MusicImporter.importQueue(this, mr.matchedTrackIds);
-            }
-            final int fImported = imported;
+            final int fAffected = affected;
             mainHandler.post(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle(ru ? "Результат" : "Result")
-                    .setMessage((ru ? "Найдено локально: " : "Matched locally: ")
-                            + mr.matchedTrackIds.size() + " / " + entries.size()
-                            + "\n" + (ru ? "Импортировано: " : "Imported: ") + fImported)
+                    .setTitle(ru ? "Результат импорта" : "Import result")
+                    .setMessage((ru ? "Найдено локально: " : "Matched locally: ") + report.matchedTrackIds.size()
+                            + "\n" + (ru ? "Добавлено: " : "Imported: ") + fAffected
+                            + "\n" + (ru ? "Не найдено: " : "Not found: ") + report.unmatchedLabels.size())
                     .setPositiveButton(android.R.string.ok, null)
                     .show());
         });
     }
 
     private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 }
