@@ -20,7 +20,9 @@ import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -151,9 +153,9 @@ public final class YtmStreamProxy {
 
     private static final ClientSpec[] CLIENT_CHAIN = new ClientSpec[]{
             CLIENT_VISIONOS,
-            CLIENT_VR_DASH,
-            CLIENT_MUSIC_REEL,
             CLIENT_MUSIC_NO_SDK,
+            CLIENT_MUSIC_REEL,
+            CLIENT_VR_DASH,
             CLIENT_CREATOR
     };
 
@@ -314,7 +316,9 @@ public final class YtmStreamProxy {
             if (code == 403 || code == 410) {
                 conn.disconnect();
                 STREAM_CACHE.remove(videoId);
-                stream = resolveStream(videoId, true);
+                Set<String> failed = new HashSet<>();
+                failed.add(stream.clientKey);
+                stream = resolveStream(videoId, true, failed);
                 if (stream == null) {
                     sendError(out, 502, lastError.isEmpty() ? "Stream expired" : lastError);
                     return;
@@ -392,23 +396,30 @@ public final class YtmStreamProxy {
 
         long offset = 0;
         byte[] buf = new byte[32768];
+        Set<String> failedClients = new HashSet<>();
         while (offset < total) {
             long end = Math.min(offset + CHUNK_SIZE_BYTES - 1, total - 1);
             String range = "bytes=" + offset + "-" + end;
             HttpURLConnection conn = openUpstream(stream, "GET", range);
             int code = conn.getResponseCode();
-            if (code == 403 || code == 410) {
+            while ((code == 403 || code == 410) && failedClients.size() < CLIENT_CHAIN.length) {
                 conn.disconnect();
+                failedClients.add(stream.clientKey);
                 STREAM_CACHE.remove(videoId);
-                CachedStream refreshed = resolveStream(videoId, true);
+                CachedStream refreshed = resolveStream(videoId, true, failedClients);
                 if (refreshed == null) break;
                 stream = refreshed;
                 conn = openUpstream(stream, "GET", range);
                 code = conn.getResponseCode();
             }
+            if ((code == 403 || code == 410) && offset == 0) {
+                conn.disconnect();
+                conn = openUpstream(stream, "GET", null);
+                code = conn.getResponseCode();
+            }
             if (code >= 400) {
                 conn.disconnect();
-                lastDebugStatus = "chunkErr:" + code;
+                lastDebugStatus = "chunkErr:" + code + ":" + stream.clientKey;
                 break;
             }
             try (InputStream in = new BufferedInputStream(conn.getInputStream(), 32768)) {
@@ -475,14 +486,23 @@ public final class YtmStreamProxy {
     }
 
     private static CachedStream resolveStream(String videoId, boolean forceRefresh) {
+        return resolveStream(videoId, forceRefresh, null);
+    }
+
+    private static CachedStream resolveStream(String videoId, boolean forceRefresh, Set<String> skipClients) {
         if (!forceRefresh) {
             CachedStream cached = STREAM_CACHE.get(videoId);
-            if (cached != null && System.currentTimeMillis() < cached.expiresAtMs) {
+            if (cached != null
+                    && System.currentTimeMillis() < cached.expiresAtMs
+                    && (skipClients == null || !skipClients.contains(cached.clientKey))) {
                 return cached;
             }
         }
         StringBuilder errs = new StringBuilder();
         for (ClientSpec spec : CLIENT_CHAIN) {
+            if (skipClients != null && skipClients.contains(spec.key)) {
+                continue;
+            }
             CachedStream candidate = fetchWithVisitorRetry(spec, videoId, errs);
             if (candidate != null && verifyUpstreamPlayable(candidate, errs, spec.key)) {
                 lastError = "";
@@ -733,12 +753,16 @@ public final class YtmStreamProxy {
     private static boolean verifyUpstreamPlayable(CachedStream stream, StringBuilder errs, String clientKey) {
         HttpURLConnection conn = null;
         try {
-            conn = openUpstream(stream, "GET", "bytes=0-1");
+            conn = openUpstream(stream, "GET", "bytes=0-65535");
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             int code = conn.getResponseCode();
             if (code == 200 || code == 206) {
-                return true;
+                try (InputStream is = conn.getInputStream()) {
+                    if (is.read() >= 0) {
+                        return true;
+                    }
+                }
             }
             appendErr(errs, clientKey + ":up" + code);
             return false;

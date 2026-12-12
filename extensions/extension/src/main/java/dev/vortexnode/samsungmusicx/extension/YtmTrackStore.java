@@ -287,10 +287,6 @@ public final class YtmTrackStore {
     private static void upsertDlnaAlbumArt(ContentResolver cr, Uri dlnaArtUri, long albumId, String thumbUrl) {
         if (albumId <= 0L || thumbUrl == null || thumbUrl.isEmpty()) return;
         try {
-            cr.delete(dlnaArtUri, "album_id=?", new String[]{String.valueOf(albumId)});
-        } catch (Throwable ignored) {
-        }
-        try {
             ContentValues cv = new ContentValues();
             cv.put("album_id", albumId);
             cv.put("album_art", thumbUrl);

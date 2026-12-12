@@ -12,8 +12,11 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction21c
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import dev.vortexnode.samsungmusicx.patches.shared.STOCK_PACKAGE_NAME
 import dev.vortexnode.samsungmusicx.patches.shared.TARGET_VERSION
 import org.w3c.dom.Element
@@ -280,6 +283,84 @@ val ytMusicHomePatch = bytecodePatch(
         }
         if (metadataHooks == 0 || stateHooks == 0) {
             throw PatchException("Failed to hook session/i metadata=$metadataHooks state=$stateHooks")
+        }
+
+        // 8. Route Full Player AlbumView art for YTM tracks to dlna_album_art
+        val albumViewClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/v3/fullplayer/albumview/k;")
+        var albumArtHooked = false
+        for (method in albumViewClass.methods) {
+            val insns = method.instructions.toList()
+            for (i in insns.indices.reversed()) {
+                val insn = insns[i]
+                if (insn.opcode != Opcode.SGET_OBJECT) continue
+                val fieldRef = (insn as? ReferenceInstruction)?.reference as? FieldReference ?: continue
+                if (fieldRef.definingClass != "Lcom/samsung/android/app/musiclibrary/ui/imageloader/a;" ||
+                    fieldRef.name != "c"
+                ) {
+                    continue
+                }
+                val uriReg = "v${(insn as OneRegisterInstruction).registerA}"
+                if (i + 1 >= insns.size) continue
+                val next = insns[i + 1]
+                val nextRef = (next as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (nextRef.name != "d0") continue
+                method.addInstructions(
+                    i + 1,
+                    """
+                    invoke-static { $uriReg, v2, v3 }, $YTM_BRIDGE->resolveArtBaseUri(Landroid/net/Uri;J)Landroid/net/Uri;
+                    move-result-object $uriReg
+                    invoke-static { v2, v3, v6, v7 }, $YTM_BRIDGE->resolveArtId(JJ)J
+                    move-result-wide v2
+                    """.trimIndent(),
+                )
+                albumArtHooked = true
+                break
+            }
+            if (albumArtHooked) break
+        }
+        if (!albumArtHooked) {
+            throw PatchException("Failed to hook Full Player AlbumView art loader")
+        }
+
+        // 9. Use CONFLICT_REPLACE (5) when inserting into dlna_album_art so artwork updates cleanly
+        val dlnaProviderClass = mutableClassDefBy("Lcom/samsung/android/app/music/provider/DlnaProvider;")
+        var dlnaInsertHooked = false
+        for (method in dlnaProviderClass.methods) {
+            val insns = method.instructions.toList()
+            for (i in insns.indices) {
+                val insn = insns[i]
+                if (insn.opcode != Opcode.CONST_STRING) continue
+                val str = ((insn as? Instruction21c)?.reference as? StringReference)?.string ?: continue
+                if (str != "dlna_album_art") continue
+                if (i + 1 >= insns.size) continue
+                val next = insns[i + 1]
+                if (next.opcode != Opcode.INVOKE_VIRTUAL) continue
+                val mRef = (next as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (mRef.definingClass != "Landroid/database/sqlite/SQLiteDatabase;" || mRef.name != "insert") continue
+                val five = next as? FiveRegisterInstruction ?: continue
+                val dbReg = "v${five.registerC}"
+                val tblReg = "v${five.registerD}"
+                val nullColReg = "v${five.registerE}"
+                val cvReg = "v${five.registerF}"
+                method.replaceInstruction(
+                    i + 1,
+                    """
+                    invoke-virtual { $dbReg, $tblReg, $nullColReg, $cvReg, v0 }, Landroid/database/sqlite/SQLiteDatabase;->insertWithOnConflict(Ljava/lang/String;Ljava/lang/String;Landroid/content/ContentValues;I)J
+                    """.trimIndent(),
+                )
+                method.addInstructions(
+                    i + 1,
+                    """
+                    const/4 v0, 0x5
+                    """.trimIndent(),
+                )
+                dlnaInsertHooked = true
+                break
+            }
+            if (dlnaInsertHooked) break
+        }
+        if (!dlnaInsertHooked) {
+            throw PatchException("Failed to hook DlnaProvider.insert for dlna_album_art")
         }
     }
 }

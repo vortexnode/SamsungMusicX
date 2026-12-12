@@ -105,6 +105,20 @@ public final class YtmBridge {
         TLS_IS_YTM.set(isYtm);
     }
 
+    public static Uri resolveArtBaseUri(Uri fallbackUri, long trackId) {
+        if (YtmTrackStore.isYtmTrackId(trackId) && appContext != null) {
+            return Uri.parse("content://" + appContext.getPackageName() + ".dlna/dlna_album_art");
+        }
+        return fallbackUri;
+    }
+
+    public static long resolveArtId(long trackId, long albumId) {
+        if (YtmTrackStore.isYtmTrackId(trackId) && albumId > 0L) {
+            return albumId;
+        }
+        return trackId;
+    }
+
     public static boolean unhideIfMarkedYtm(boolean isDlna) {
         Boolean marked = TLS_IS_YTM.get();
         TLS_IS_YTM.remove();
