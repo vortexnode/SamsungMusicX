@@ -18,10 +18,15 @@ import java.util.Map;
 
 public final class YtmTrackStore {
 
-    private static final long CP_ATTRS_DLNA_HTTP = 0x20004L;
+    private static final int CP_ATTRS_DLNA_HTTP = 0x20004;
+    private static volatile String lastError = "";
     private static final int LIST_TYPE_TRACK = 0x110001;
 
     private YtmTrackStore() {
+    }
+
+    public static String getLastError() {
+        return lastError;
     }
 
     public static void playSingleTrack(Context context, YtmApiClient.YtmItem item) {
@@ -35,7 +40,11 @@ public final class YtmTrackStore {
             String albumTitle,
             int startIndex
     ) {
-        if (context == null || items == null || items.isEmpty()) return 0;
+        lastError = "";
+        if (context == null || items == null || items.isEmpty()) {
+            lastError = "empty_items";
+            return 0;
+        }
         Context app = context.getApplicationContext();
         YtmStreamProxy.ensureStarted(app);
 
@@ -143,7 +152,9 @@ public final class YtmTrackStore {
             if (inserted != null) {
                 return ContentUris.parseId(inserted);
             }
-        } catch (Throwable ignored) {
+            if (lastError.isEmpty()) lastError = "insert_null";
+        } catch (Throwable t) {
+            if (lastError.isEmpty()) lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
         }
         return -1L;
     }

@@ -92,8 +92,8 @@ public final class YtmPlaylistActivity extends Activity {
 
         listView = new ListView(this);
         listView.setBackgroundColor(Color.parseColor("#17171A"));
-        listView.setDivider(new ColorDrawable(Color.parseColor("#26262C")));
-        listView.setDividerHeight(1);
+        listView.setDivider(null);
+        listView.setDividerHeight(0);
         listView.setVerticalScrollBarEnabled(false);
 
         LinearLayout headerView = buildHeaderView(ru, initialTitle, initialThumb);
@@ -311,7 +311,7 @@ public final class YtmPlaylistActivity extends Activity {
             if (count == 0) {
                 mainHandler.post(() -> Toast.makeText(
                         this,
-                        ru ? "Не удалось запустить трек" : "Could not play track",
+                        (ru ? "Не удалось запустить трек" : "Could not play track") + (YtmTrackStore.getLastError().isEmpty() ? "" : ": " + YtmTrackStore.getLastError()),
                         Toast.LENGTH_SHORT
                 ).show());
             }
@@ -425,10 +425,13 @@ public final class YtmPlaylistActivity extends Activity {
         public View getView(int position, View convertView, ViewGroup parent) {
             ViewHolder holder;
             if (convertView == null) {
+                LinearLayout wrapper = new LinearLayout(YtmPlaylistActivity.this);
+                wrapper.setOrientation(LinearLayout.VERTICAL);
+                wrapper.setBackgroundColor(Color.parseColor("#17171A"));
+
                 LinearLayout row = new LinearLayout(YtmPlaylistActivity.this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setBackgroundColor(Color.parseColor("#17171A"));
                 row.setPadding(dp(16), dp(10), dp(16), dp(10));
 
                 ImageView thumb = new ImageView(YtmPlaylistActivity.this);
@@ -462,10 +465,24 @@ public final class YtmPlaylistActivity extends Activity {
                 col.addView(sub, subLp);
 
                 row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                wrapper.addView(row, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                ));
 
-                holder = new ViewHolder(thumb, title, sub);
-                row.setTag(holder);
-                convertView = row;
+                View divider = new View(YtmPlaylistActivity.this);
+                divider.setBackgroundColor(Color.parseColor("#2E2E36"));
+                LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Math.max(2, dp(1))
+                );
+                divLp.leftMargin = dp(76);
+                divLp.rightMargin = dp(16);
+                wrapper.addView(divider, divLp);
+
+                holder = new ViewHolder(thumb, title, sub, divider);
+                wrapper.setTag(holder);
+                convertView = wrapper;
             } else {
                 holder = (ViewHolder) convertView.getTag();
             }
@@ -478,6 +495,7 @@ public final class YtmPlaylistActivity extends Activity {
             } else {
                 holder.sub.setVisibility(View.GONE);
             }
+            holder.divider.setVisibility(position == items.size() - 1 ? View.GONE : View.VISIBLE);
             loadThumb(holder.thumb, item.thumbUrl);
             return convertView;
         }
@@ -487,11 +505,13 @@ public final class YtmPlaylistActivity extends Activity {
         final ImageView thumb;
         final TextView title;
         final TextView sub;
+        final View divider;
 
-        ViewHolder(ImageView thumb, TextView title, TextView sub) {
+        ViewHolder(ImageView thumb, TextView title, TextView sub, View divider) {
             this.thumb = thumb;
             this.title = title;
             this.sub = sub;
+            this.divider = divider;
         }
     }
 
