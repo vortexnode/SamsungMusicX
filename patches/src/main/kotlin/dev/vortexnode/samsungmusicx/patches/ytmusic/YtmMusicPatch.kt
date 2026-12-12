@@ -27,6 +27,7 @@ private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 private const val YTM_BRIDGE = "Ldev/vortexnode/samsungmusicx/extension/YtmBridge;"
 private const val YTM_AUTH_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmAuthActivity"
 private const val YTM_PLAYLIST_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmPlaylistActivity"
+private const val YTM_SETTINGS_ACTIVITY = "dev.vortexnode.samsungmusicx.extension.YtmSettingsActivity"
 
 private val ytMusicResourcePatch = resourcePatch(
     description = "Registers YtmAuthActivity and YtmPlaylistActivity in AndroidManifest.xml and enables localhost cleartext traffic.",
@@ -40,7 +41,7 @@ private val ytMusicResourcePatch = resourcePatch(
             app.removeAttribute("android:networkSecurityConfig")
             app.setAttributeNS(ANDROID_NS, "android:usesCleartextTraffic", "true")
 
-            for (actName in listOf(YTM_AUTH_ACTIVITY, YTM_PLAYLIST_ACTIVITY)) {
+            for (actName in listOf(YTM_AUTH_ACTIVITY, YTM_PLAYLIST_ACTIVITY, YTM_SETTINGS_ACTIVITY)) {
                 if (!hasActivity(app, actName)) {
                     val activity = doc.createElement("activity").apply {
                         setAttributeNS(ANDROID_NS, "android:name", actName)
@@ -612,6 +613,60 @@ val ytMusicHomePatch = bytecodePatch(
         if (!plusHooked) {
             throw PatchException("Failed to hook Full Player Plus (+) action")
         }
+
+        // 14. Inject YouTube Music settings hub into Samsung Music Settings (settings/B)
+        val settingsFragClass = mutableClassDefBy("Lcom/samsung/android/app/music/settings/B;")
+        val settingsOnCreate = settingsFragClass.methods.firstOrNull { m ->
+            m.name == "onCreate" &&
+                m.parameterTypes.size == 1 &&
+                m.parameterTypes[0].toString() == "Landroid/os/Bundle;"
+        } ?: throw PatchException("Could not find settings/B.onCreate(Bundle)")
+
+        var settingsInjected = false
+        val scInsns = settingsOnCreate.instructions.toList()
+        for (i in scInsns.indices.reversed()) {
+            val insn = scInsns[i]
+            if (insn.opcode != Opcode.INVOKE_STATIC) continue
+            val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+            if (ref.definingClass == "Lcom/samsung/android/app/music/settings/B;" && ref.name == "w0") {
+                settingsOnCreate.addInstructions(
+                    i,
+                    """
+                    invoke-virtual { p0 }, Landroidx/fragment/app/G;->requireActivity()Landroidx/fragment/app/L;
+                    move-result-object v1
+                    invoke-static { p1, v1 }, $YTM_BRIDGE->injectYtmSettings(Ljava/lang/Object;Landroid/app/Activity;)V
+                    const/4 v1, -0x1
+                    """.trimIndent(),
+                )
+                settingsInjected = true
+                break
+            }
+        }
+        if (!settingsInjected) {
+            throw PatchException("Failed to inject YouTube Music settings into settings/B.onCreate")
+        }
+
+        val settingsClick = settingsFragClass.methods.firstOrNull { m ->
+            m.name == "s0" &&
+                m.parameterTypes.size == 1 &&
+                m.parameterTypes[0].toString() == "Landroidx/preference/Preference;" &&
+                m.returnType == "Z"
+        } ?: throw PatchException("Could not find settings/B.s0(Preference)")
+
+        settingsClick.addInstructions(
+            0,
+            """
+            invoke-virtual { p0 }, Landroidx/fragment/app/G;->requireActivity()Landroidx/fragment/app/L;
+            move-result-object v0
+            invoke-static { p1, v0 }, $YTM_BRIDGE->maybeHandleYtmSettingClick(Ljava/lang/Object;Landroid/app/Activity;)Z
+            move-result v0
+            if-eqz v0, :cond_ytm_setting_cont
+            const/4 v0, 0x1
+            return v0
+            :cond_ytm_setting_cont
+            nop
+            """.trimIndent(),
+        )
     }
 }
 

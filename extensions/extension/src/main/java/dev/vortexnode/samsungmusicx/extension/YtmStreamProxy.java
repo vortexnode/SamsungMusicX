@@ -207,6 +207,10 @@ public final class YtmStreamProxy {
         return appContext;
     }
 
+    public static void clearCache() {
+        STREAM_CACHE.clear();
+    }
+
     public static boolean preResolve(String videoId) {
         if (videoId == null || videoId.isEmpty()) return false;
         lastDebugStatus = "preResolve:" + videoId;
@@ -790,10 +794,14 @@ public final class YtmStreamProxy {
 
     private static JSONObject pickBestAudioFormat(JSONArray arr) {
         if (arr == null) return null;
+        String quality = appContext != null
+                ? YtmSettingsStore.getAudioQuality(appContext)
+                : YtmSettingsStore.QUALITY_HIGH;
+
         JSONObject bestMp4 = null;
-        int bestMp4Bitrate = -1;
+        int bestMp4Score = Integer.MIN_VALUE;
         JSONObject bestOther = null;
-        int bestOtherBitrate = -1;
+        int bestOtherScore = Integer.MIN_VALUE;
 
         for (int i = 0; i < arr.length(); i++) {
             JSONObject fmt = arr.optJSONObject(i);
@@ -803,14 +811,23 @@ public final class YtmStreamProxy {
             String mime = fmt.optString("mimeType", "");
             if (!mime.startsWith("audio/")) continue;
             int bitrate = fmt.optInt("bitrate", 0);
+            int score;
+            if (YtmSettingsStore.QUALITY_LOW.equals(quality)) {
+                score = bitrate > 0 ? -bitrate : Integer.MIN_VALUE + 1;
+            } else if (YtmSettingsStore.QUALITY_MEDIUM.equals(quality)) {
+                int target = 128000;
+                score = bitrate > 0 ? -Math.abs(bitrate - target) : Integer.MIN_VALUE + 1;
+            } else {
+                score = bitrate;
+            }
             if (mime.startsWith("audio/mp4")) {
-                if (bitrate > bestMp4Bitrate) {
-                    bestMp4Bitrate = bitrate;
+                if (score > bestMp4Score) {
+                    bestMp4Score = score;
                     bestMp4 = fmt;
                 }
             } else {
-                if (bitrate > bestOtherBitrate) {
-                    bestOtherBitrate = bitrate;
+                if (score > bestOtherScore) {
+                    bestOtherScore = score;
                     bestOther = fmt;
                 }
             }

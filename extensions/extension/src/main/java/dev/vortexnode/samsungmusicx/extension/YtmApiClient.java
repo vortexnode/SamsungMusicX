@@ -24,8 +24,11 @@ public final class YtmApiClient {
     private static final String API_BASE = "https://music.youtube.com/youtubei/v1/";
     private static final String BROWSE_URL = API_BASE + "browse?prettyPrint=false";
     private static final String EDIT_PLAYLIST_URL = API_BASE + "browse/edit_playlist?prettyPrint=false";
-    private static final String NOTIF_MENU_URL = API_BASE + "notification/get_notification_menu?prettyPrint=false";
-    private static final String NOTIF_UNSEEN_URL = API_BASE + "notification/get_unseen_count?prettyPrint=false";
+    private static final String YT_WEB_ORIGIN = "https://www.youtube.com";
+    private static final String YT_NOTIF_MENU_URL = YT_WEB_ORIGIN + "/youtubei/v1/notification/get_notification_menu?prettyPrint=false";
+    private static final String YT_NOTIF_UNSEEN_URL = YT_WEB_ORIGIN + "/youtubei/v1/notification/get_unseen_count?prettyPrint=false";
+    private static final String YT_WEB_CLIENT_NAME = "WEB";
+    private static final String YT_WEB_CLIENT_VERSION = "2.20241204.01.00";
     private static final String ORIGIN = "https://music.youtube.com";
     private static final String CLIENT_NAME = "WEB_REMIX";
     private static final String CLIENT_VERSION = "1.20241204.01.00";
@@ -698,12 +701,67 @@ public final class YtmApiClient {
         return new String(bos.toByteArray(), StandardCharsets.UTF_8);
     }
 
+    private static JSONObject buildWebContextJson() throws Exception {
+        JSONObject client = new JSONObject();
+        client.put("clientName", YT_WEB_CLIENT_NAME);
+        client.put("clientVersion", YT_WEB_CLIENT_VERSION);
+        String lang = Locale.getDefault().getLanguage();
+        client.put("hl", (lang == null || lang.isEmpty()) ? "en" : lang);
+        String country = Locale.getDefault().getCountry();
+        client.put("gl", (country == null || country.isEmpty()) ? "US" : country);
+        JSONObject ctx = new JSONObject();
+        ctx.put("client", client);
+        return ctx;
+    }
+
+    private static JSONObject postWebInnerTube(Context context, String url, JSONObject body) throws IOException {
+        try {
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("Origin", YT_WEB_ORIGIN);
+            conn.setRequestProperty("Referer", YT_WEB_ORIGIN + "/");
+            conn.setRequestProperty("X-Youtube-Client-Name", "1");
+            conn.setRequestProperty("X-Youtube-Client-Version", YT_WEB_CLIENT_VERSION);
+
+            if (YtmAuthStore.isLoggedIn(context)) {
+                String auth = YtmAuthStore.buildSapisidHashAuth(context, YT_WEB_ORIGIN);
+                if (!auth.isEmpty()) {
+                    conn.setRequestProperty("Authorization", auth);
+                }
+                conn.setRequestProperty("Cookie", YtmAuthStore.getCookies(context));
+                conn.setRequestProperty("X-Origin", YT_WEB_ORIGIN);
+            }
+
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+            }
+
+            int code = conn.getResponseCode();
+            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            String resp = is == null ? "" : readAll(is);
+            if (code >= 400) {
+                throw new IOException("HTTP " + code);
+            }
+            return new JSONObject(resp);
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        }
+    }
+
     public static int fetchUnseenNotificationCount(Context context) {
         if (context == null || !YtmAuthStore.isLoggedIn(context)) return 0;
         try {
             JSONObject body = new JSONObject();
-            body.put("context", buildContextJson());
-            JSONObject root = postInnerTube(context, NOTIF_UNSEEN_URL, body);
+            body.put("context", buildWebContextJson());
+            JSONObject root = postWebInnerTube(context, YT_NOTIF_UNSEEN_URL, body);
             if (root == null) return 0;
             if (root.has("unseenCount")) {
                 return root.optInt("unseenCount", 0);
@@ -729,9 +787,9 @@ public final class YtmApiClient {
         if (context == null || !YtmAuthStore.isLoggedIn(context)) return out;
         try {
             JSONObject body = new JSONObject();
-            body.put("context", buildContextJson());
+            body.put("context", buildWebContextJson());
             body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
-            JSONObject root = postInnerTube(context, NOTIF_MENU_URL, body);
+            JSONObject root = postWebInnerTube(context, YT_NOTIF_MENU_URL, body);
             if (root != null) {
                 collectNotificationsRecursive(root, out);
             }
@@ -749,9 +807,13 @@ public final class YtmApiClient {
             JSONObject nr = o.optJSONObject("notificationRenderer");
             if (nr != null) {
                 String msg = readRuns(nr.optJSONObject("shortMessage"));
+                if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("message"));
+                if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("title"));
+                if (msg.isEmpty()) msg = readRuns(nr.optJSONObject("headline"));
                 String time = readRuns(nr.optJSONObject("sentTimeText"));
                 String thumb = extractLastDirectThumb(nr.optJSONObject("videoThumbnail"));
                 if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("thumbnail"));
+                if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("channelThumbnail"));
                 JSONObject nav = nr.optJSONObject("navigationEndpoint");
                 String browseId = "";
                 String videoId = "";

@@ -60,6 +60,10 @@ public final class YtmAuthStore {
     }
 
     public static String buildSapisidHashAuth(Context context) {
+        return buildSapisidHashAuth(context, ORIGIN);
+    }
+
+    public static String buildSapisidHashAuth(Context context, String origin) {
         if (context == null) return "";
         String sapisid = prefs(context).getString(KEY_SAPISID, "");
         if (sapisid == null || sapisid.isEmpty()) {
@@ -68,8 +72,9 @@ public final class YtmAuthStore {
         if (sapisid.isEmpty()) {
             return "";
         }
+        String effOrigin = (origin == null || origin.isEmpty()) ? ORIGIN : origin;
         long ts = System.currentTimeMillis() / 1000L;
-        String input = ts + " " + sapisid + " " + ORIGIN;
+        String input = ts + " " + sapisid + " " + effOrigin;
         String hash = sha1Hex(input);
         if (hash.isEmpty()) return "";
         return "SAPISIDHASH " + ts + "_" + hash;

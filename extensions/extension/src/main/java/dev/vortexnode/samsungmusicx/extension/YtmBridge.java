@@ -79,6 +79,23 @@ public final class YtmBridge {
         }
     }
 
+    public static Context getOrInitAppContext() {
+        if (appContext != null) return appContext;
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app instanceof Context) {
+                initContext((Context) app);
+            }
+        } catch (Throwable ignored) {
+        }
+        return appContext;
+    }
+
+    public static void clearArtMemoryCache() {
+        ART_BITMAP_CACHE.evictAll();
+    }
+
     public static void injectTabId(ArrayList<String> tabIds) {
         if (tabIds == null || tabIds.contains(TAB_ID_YTM_STR)) {
             return;
@@ -168,13 +185,19 @@ public final class YtmBridge {
         if (trackId <= 0L) return fallback;
         String url = YtmTrackStore.getThumbUrl(trackId);
         if (url == null || url.isEmpty()) return fallback;
-        Bitmap cached = ART_BITMAP_CACHE.get(url);
-        if (cached != null && !cached.isRecycled()) {
-            return cached;
+        Context ctx = getOrInitAppContext();
+        boolean useCache = ctx == null || YtmSettingsStore.isArtCacheEnabled(ctx);
+        if (useCache) {
+            Bitmap cached = ART_BITMAP_CACHE.get(url);
+            if (cached != null && !cached.isRecycled()) {
+                return cached;
+            }
         }
         Bitmap downloaded = downloadBitmapSync(url);
         if (downloaded != null) {
-            ART_BITMAP_CACHE.put(url, downloaded);
+            if (useCache) {
+                ART_BITMAP_CACHE.put(url, downloaded);
+            }
             return downloaded;
         }
         return fallback;
@@ -681,7 +704,7 @@ public final class YtmBridge {
         if (path != null && path.startsWith("ytm://")) {
             String videoId = path.substring(6);
             if (!videoId.isEmpty()) {
-                String streamUrl = resolveAndWarmStream(YtmStreamProxy.getAppContext(), videoId);
+                String streamUrl = resolveAndWarmStream(getOrInitAppContext(), videoId);
                 if (!streamUrl.isEmpty()) {
                     return streamUrl;
                 }
@@ -723,5 +746,72 @@ public final class YtmBridge {
         MAIN_HANDLER.post(() ->
                 Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
         );
+    }
+
+    private static final String PREF_KEY_YTM_HUB = "ytm_settings_hub";
+    private static final String PREF_KEY_YTM_CAT = "ytm_settings_category";
+
+    public static void injectYtmSettings(Object prefScreenObj, Activity activity) {
+        if (prefScreenObj == null || activity == null) return;
+        initContext(activity);
+        try {
+            ClassLoader cl = prefScreenObj.getClass().getClassLoader();
+            Class<?> prefGroupClass = Class.forName("androidx.preference.PreferenceGroup", false, cl);
+            Class<?> prefCatClass = Class.forName("androidx.preference.PreferenceCategory", false, cl);
+            Class<?> prefClass = Class.forName("androidx.preference.Preference", false, cl);
+
+            Method findPref = prefGroupClass.getMethod("H", CharSequence.class);
+            if (findPref.invoke(prefScreenObj, PREF_KEY_YTM_HUB) != null) {
+                return;
+            }
+
+            Method addPref = prefGroupClass.getMethod("G", prefClass);
+            Field keyField = prefClass.getField("l");
+            Field titleField = prefClass.getField("h");
+            Method setSummary = prefClass.getMethod("C", CharSequence.class);
+
+            Object cat = prefCatClass.getConstructor(Context.class).newInstance(activity);
+            keyField.set(cat, PREF_KEY_YTM_CAT);
+            titleField.set(cat, "YouTube Music");
+            addPref.invoke(prefScreenObj, cat);
+
+            Object item = prefClass.getConstructor(Context.class).newInstance(activity);
+            keyField.set(item, PREF_KEY_YTM_HUB);
+            boolean ru = Locale.getDefault().getLanguage().toLowerCase(Locale.US).startsWith("ru");
+            titleField.set(item, ru ? "Настройки YouTube Music" : "YouTube Music settings");
+
+            String q = YtmSettingsStore.getAudioQuality(activity);
+            String qLabel;
+            if (YtmSettingsStore.QUALITY_LOW.equals(q)) {
+                qLabel = ru ? "Экономия" : "Data saver";
+            } else if (YtmSettingsStore.QUALITY_MEDIUM.equals(q)) {
+                qLabel = ru ? "Среднее" : "Medium";
+            } else {
+                qLabel = ru ? "Высокое" : "High";
+            }
+            long totalCache = YtmSettingsStore.getArtCacheBytes(activity)
+                    + YtmSettingsStore.getAudioCacheBytes(activity);
+            String summary = (ru ? "Качество: " : "Quality: ") + qLabel
+                    + " • " + (ru ? "Кэш: " : "Cache: ") + YtmSettingsStore.formatSize(totalCache);
+            setSummary.invoke(item, summary);
+
+            addPref.invoke(cat, item);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean maybeHandleYtmSettingClick(Object prefObj, Activity activity) {
+        if (prefObj == null || activity == null) return false;
+        try {
+            Field keyField = prefObj.getClass().getField("l");
+            Object key = keyField.get(prefObj);
+            if (PREF_KEY_YTM_HUB.equals(key)) {
+                Intent intent = new Intent(activity, YtmSettingsActivity.class);
+                activity.startActivity(intent);
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 }
