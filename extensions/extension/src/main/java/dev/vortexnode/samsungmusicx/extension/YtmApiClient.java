@@ -1196,14 +1196,16 @@ public final class YtmApiClient {
                 return rawInbox;
             }
 
-            // 3. Fallback if user has zero music notifications in FEnotifications_inbox: YouTube Music New Releases
-            String[] ytmFeeds = new String[]{"FEmusic_new_releases_albums", "FEmusic_new_releases"};
-            for (String feedId : ytmFeeds) {
+            // 3. Fallback: latest uploads from FEsubscriptions strictly filtered to user's YTM music channels/artists
+            if (!musicChannels.isEmpty() || !musicArtists.isEmpty()) {
                 try {
-                    JSONObject nrRoot = postBrowse(context, feedId, null, null);
-                    if (nrRoot != null) {
-                        collectNotificationsFiltered(nrRoot, out, seenKeys, musicArtists, musicChannels, false);
-                        if (!out.isEmpty()) return out;
+                    JSONObject subBody = new JSONObject();
+                    subBody.put("context", buildWebContextJson());
+                    subBody.put("browseId", "FEsubscriptions");
+                    JSONObject subRoot = postWebInnerTube(
+                            context, YT_WEB_ORIGIN + "/youtubei/v1/browse?prettyPrint=false", subBody);
+                    if (subRoot != null) {
+                        collectSubscriptionMusicVideos(subRoot, out, seenKeys, musicArtists, musicChannels);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -1212,6 +1214,58 @@ public final class YtmApiClient {
             throw new IOException(e.getMessage(), e);
         }
         return out;
+    }
+
+    private static void collectSubscriptionMusicVideos(Object node, List<YtmNotification> out,
+                                                       Set<String> seenKeys,
+                                                       Set<String> musicArtists,
+                                                       Set<String> musicChannels) {
+        if (out.size() >= 60) return;
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            String[] keys = new String[]{"videoRenderer", "gridVideoRenderer"};
+            for (String k : keys) {
+                JSONObject vr = o.optJSONObject(k);
+                if (vr != null) {
+                    String videoId = vr.optString("videoId", "");
+                    String title = readRuns(vr.optJSONObject("title"));
+                    String time = readRuns(vr.optJSONObject("publishedTimeText"));
+                    String thumb = extractLastDirectThumb(vr.optJSONObject("thumbnail"));
+                    JSONObject ownerObj = vr.optJSONObject("ownerText");
+                    if (ownerObj == null) ownerObj = vr.optJSONObject("shortBylineText");
+                    if (ownerObj == null) ownerObj = vr.optJSONObject("longBylineText");
+                    String channelName = readRuns(ownerObj);
+                    String channelId = findFirstChannelId(ownerObj);
+                    boolean isMusic = false;
+                    if (!channelId.isEmpty() && musicChannels.contains(channelId)) {
+                        isMusic = true;
+                    } else if (!channelName.isEmpty()) {
+                        String lowerCh = channelName.trim().toLowerCase(Locale.US);
+                        if (musicArtists.contains(lowerCh) || lowerCh.endsWith(" - topic")) {
+                            isMusic = true;
+                        }
+                    }
+                    if (isMusic && !title.isEmpty() && !videoId.isEmpty()) {
+                        String msg = channelName.isEmpty() ? title : (channelName + ": " + title);
+                        String key = msg + "|" + time;
+                        if (seenKeys.add(key)) {
+                            out.add(new YtmNotification(msg, time, thumb, "", videoId, true));
+                        }
+                    }
+                }
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    collectSubscriptionMusicVideos(o.opt(names.optString(i)), out, seenKeys, musicArtists, musicChannels);
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                collectSubscriptionMusicVideos(arr.opt(i), out, seenKeys, musicArtists, musicChannels);
+            }
+        }
     }
 
     private static void collectUserMusicArtists(Context context, Set<String> artistNames, Set<String> channelIds) {

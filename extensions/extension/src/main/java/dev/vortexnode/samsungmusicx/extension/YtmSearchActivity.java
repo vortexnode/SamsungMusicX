@@ -10,6 +10,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -18,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.LruCache;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -30,6 +32,7 @@ import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -202,16 +205,25 @@ public final class YtmSearchActivity extends Activity {
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(12), dp(10), dp(12), dp(8));
+        topBar.setPadding(dp(4), dp(10), dp(12), dp(8));
 
-        TextView backBtn = new TextView(this);
-        backBtn.setText("\u2190");
-        backBtn.setTextColor(pal.primaryText);
-        backBtn.setTextSize(22f);
-        backBtn.setGravity(Gravity.CENTER);
-        backBtn.setPadding(dp(8), dp(6), dp(12), dp(6));
+        ImageButton backBtn = new ImageButton(this);
+        backBtn.setScaleType(ImageView.ScaleType.CENTER);
+        applyBorderlessRipple(backBtn);
+        Drawable backDrawable = loadAppDrawable(
+                pal.dark ? "sesl_ic_ab_back_dark" : "sesl_ic_ab_back_light",
+                "music_ic_ab_back"
+        );
+        if (backDrawable != null) {
+            backDrawable = backDrawable.mutate();
+            backDrawable.setTint(pal.primaryText);
+            backBtn.setImageDrawable(backDrawable);
+        } else {
+            backBtn.setImageResource(android.R.drawable.ic_media_previous);
+        }
+        backBtn.setContentDescription(ru ? "Назад" : "Back");
         backBtn.setOnClickListener(v -> finish());
-        topBar.addView(backBtn);
+        topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         queryInput = new EditText(this);
         queryInput.setText(initQuery);
@@ -808,6 +820,32 @@ public final class YtmSearchActivity extends Activity {
             d.setStroke(Math.round(strokePx), strokeColor);
         }
         return d;
+    }
+
+    private Drawable loadAppDrawable(String primary, String fallback) {
+        try {
+            int id = getResources().getIdentifier(primary, "drawable", getPackageName());
+            if (id == 0 && fallback != null) {
+                id = getResources().getIdentifier(fallback, "drawable", getPackageName());
+            }
+            if (id != 0) {
+                return getDrawable(id);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private void applyBorderlessRipple(View v) {
+        try {
+            TypedValue tv = new TypedValue();
+            if (getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)) {
+                v.setBackgroundResource(tv.resourceId);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        v.setBackgroundColor(Color.TRANSPARENT);
     }
 
     private int dp(int v) {
