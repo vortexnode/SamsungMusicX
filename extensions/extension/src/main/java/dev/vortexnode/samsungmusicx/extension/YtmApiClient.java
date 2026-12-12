@@ -748,8 +748,8 @@ public final class YtmApiClient {
             JSONObject o = (JSONObject) node;
             JSONObject nr = o.optJSONObject("notificationRenderer");
             if (nr != null) {
-                String msg = extractText(nr.optJSONObject("shortMessage"));
-                String time = extractText(nr.optJSONObject("sentTimeText"));
+                String msg = readRuns(nr.optJSONObject("shortMessage"));
+                String time = readRuns(nr.optJSONObject("sentTimeText"));
                 String thumb = extractLastDirectThumb(nr.optJSONObject("videoThumbnail"));
                 if (thumb.isEmpty()) thumb = extractLastDirectThumb(nr.optJSONObject("thumbnail"));
                 JSONObject nav = nr.optJSONObject("navigationEndpoint");
