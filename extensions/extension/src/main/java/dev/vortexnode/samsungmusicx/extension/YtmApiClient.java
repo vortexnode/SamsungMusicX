@@ -177,6 +177,14 @@ public final class YtmApiClient {
         if (thumbUrl.isEmpty() && !tracks.isEmpty()) {
             thumbUrl = tracks.get(0).thumbUrl;
         }
+        if (!thumbUrl.isEmpty()) {
+            for (int i = 0; i < tracks.size(); i++) {
+                YtmItem t = tracks.get(i);
+                if (t.thumbUrl.isEmpty()) {
+                    tracks.set(i, new YtmItem(t.title, t.subtitle, t.browseId, t.playlistId, t.videoId, thumbUrl));
+                }
+            }
+        }
         return new YtmPlaylistResult(title.isEmpty() ? "YouTube Music" : title, thumbUrl, tracks);
     }
 

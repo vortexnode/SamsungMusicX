@@ -588,6 +588,10 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         playAllBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
         importBtn.setVisibility(hasTracks ? View.VISIBLE : View.GONE);
         adapter.setItems(res.tracks);
+        if ("LM".equals(currentBrowseId) || "VLLM".equals(currentBrowseId)
+                || "FEmusic_liked_videos".equals(currentBrowseId)) {
+            YtmTrackStore.mergeLikedVideos(this, res.tracks);
+        }
     }
 
     private void loadPlaylist(String browseId, String initialThumb) {

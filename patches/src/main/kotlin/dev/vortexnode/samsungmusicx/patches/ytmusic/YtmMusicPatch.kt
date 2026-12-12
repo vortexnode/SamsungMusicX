@@ -393,6 +393,47 @@ val ytMusicHomePatch = bytecodePatch(
             throw PatchException("Failed to hook Full Player AlbumView art loader")
         }
 
+        // 9b. Load direct YouTube thumbnail URL in Full Player ViewPager (androidx/room/O.invokeSuspend)
+        val albumPagerClass = mutableClassDefBy("Landroidx/room/O;")
+        var vpAlbumHooked = false
+        for (method in albumPagerClass.methods) {
+            if (method.name != "invokeSuspend") continue
+            val insns = method.instructions.toList()
+            for (i in insns.indices.reversed()) {
+                val insn = insns[i]
+                if (insn.opcode != Opcode.INVOKE_STATIC) continue
+                val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (ref.definingClass != "Lcom/samsung/android/app/music/repository/player/streaming/c;" ||
+                    ref.name != "d0"
+                ) {
+                    continue
+                }
+                if (i + 1 >= insns.size || insns[i + 1].opcode != Opcode.MOVE_RESULT_OBJECT) continue
+                val five = insn as? FiveRegisterInstruction ?: continue
+                val idLoReg = "v${five.registerE}"
+                val idHiReg = "v${five.registerF}"
+                val builderReg = "v${(insns[i + 1] as OneRegisterInstruction).registerA}"
+                method.addInstructions(
+                    i + 2,
+                    """
+                    invoke-static { $idLoReg, $idHiReg }, $YTM_BRIDGE->getTrackThumbUrl(J)Ljava/lang/String;
+                    move-result-object v4
+                    if-eqz v4, :cond_ytm_vp_album_skip
+                    invoke-static { $builderReg, v4 }, Lcom/samsung/android/app/music/repository/player/streaming/c;->h0(Lcom/bumptech/glide/n;Ljava/lang/String;)Lcom/bumptech/glide/n;
+                    move-result-object $builderReg
+                    :cond_ytm_vp_album_skip
+                    nop
+                    """.trimIndent(),
+                )
+                vpAlbumHooked = true
+                break
+            }
+            if (vpAlbumHooked) break
+        }
+        if (!vpAlbumHooked) {
+            throw PatchException("Failed to hook Full Player ViewPager art loader")
+        }
+
         // 10. Load direct YouTube thumbnail URL in Mini-Player (player/miniplayer/h)
         val miniPlayerArtClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/miniplayer/h;")
         var miniArtHooked = false
@@ -425,17 +466,18 @@ val ytMusicHomePatch = bytecodePatch(
             throw PatchException("Failed to hook Mini-Player art loader")
         }
 
-        // 11. Return to active YtmPlaylistActivity when minimizing Full Player
-        val mainActivityBaseClass = mutableClassDefBy("Lcom/samsung/android/app/music/activity/j;")
-        val toMiniPlayerMethod = mainActivityBaseClass.methods.firstOrNull { method ->
-            method.name == "toMiniPlayer" &&
+        // 11. Return to active YtmPlaylistActivity when minimizing Full Player (player/w.h(Z))
+        val slidePlayerClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/w;")
+        val toMiniPlayerMethod = slidePlayerClass.methods.firstOrNull { method ->
+            method.name == "h" &&
                 method.parameterTypes.size == 1 &&
                 method.parameterTypes[0].toString() == "Z"
-        } ?: throw PatchException("Could not find activity/j.toMiniPlayer(Z)")
+        } ?: throw PatchException("Could not find player/w.h(Z)")
         toMiniPlayerMethod.addInstructions(
             0,
             """
-            invoke-static { p0 }, $YTM_BRIDGE->maybeReturnToPlaylist(Landroid/app/Activity;)V
+            iget-object v0, p0, Lcom/samsung/android/app/music/player/w;->a:Lcom/samsung/android/app/music/activity/j;
+            invoke-static { v0 }, $YTM_BRIDGE->maybeReturnToPlaylist(Landroid/app/Activity;)V
             """.trimIndent(),
         )
 
@@ -443,12 +485,29 @@ val ytMusicHomePatch = bytecodePatch(
         val favActionClass = mutableClassDefBy("Lcom/samsung/android/app/music/player/v3/b;")
         var favAddHooked = false
         var favDelHooked = false
+        var favSyncHooked = 0
         for (method in favActionClass.methods) {
             val insns = method.instructions.toList()
             for (i in insns.indices.reversed()) {
                 val insn = insns[i]
                 if (insn.opcode != Opcode.INVOKE_VIRTUAL) continue
                 val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference ?: continue
+                if (ref.definingClass == "Ljava/lang/Boolean;" &&
+                    ref.name == "booleanValue" &&
+                    i + 1 < insns.size &&
+                    insns[i + 1].opcode == Opcode.MOVE_RESULT
+                ) {
+                    val boolReg = "v${(insns[i + 1] as OneRegisterInstruction).registerA}"
+                    method.addInstructions(
+                        i + 2,
+                        """
+                        invoke-static { $boolReg, v2, v3 }, $YTM_BRIDGE->resolveIsFavorite(ZJ)Z
+                        move-result $boolReg
+                        """.trimIndent(),
+                    )
+                    favSyncHooked++
+                    continue
+                }
                 if (ref.definingClass != "Lcom/samsung/android/app/music/list/favorite/FavoriteTrackManager;") continue
                 val five = insn as? FiveRegisterInstruction ?: continue
                 val idsReg = "v${five.registerD}"
@@ -471,8 +530,8 @@ val ytMusicHomePatch = bytecodePatch(
                 }
             }
         }
-        if (!favAddHooked || !favDelHooked) {
-            throw PatchException("Failed to hook Full Player Heart action (add=$favAddHooked, del=$favDelHooked)")
+        if (!favAddHooked || !favDelHooked || favSyncHooked < 2) {
+            throw PatchException("Failed to hook Full Player Heart action (add=$favAddHooked, del=$favDelHooked, sync=$favSyncHooked)")
         }
 
         // 13. Intercept Full Player Plus (+) button to show YouTube Music playlists + local option

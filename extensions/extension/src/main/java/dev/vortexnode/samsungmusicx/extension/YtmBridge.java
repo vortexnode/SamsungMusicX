@@ -14,9 +14,18 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.LruCache;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.InputStream;
@@ -66,6 +75,7 @@ public final class YtmBridge {
         if (context != null) {
             appContext = context.getApplicationContext();
             YtmStreamProxy.ensureStarted(appContext);
+            YtmTrackStore.ensureLikedSyncedAsync(appContext);
         }
     }
 
@@ -296,6 +306,14 @@ public final class YtmBridge {
         }, 80L);
     }
 
+    public static boolean resolveIsFavorite(boolean localFav, long trackId) {
+        String videoId = YtmTrackStore.getVideoId(trackId);
+        if (videoId == null || videoId.isEmpty()) {
+            return localFav;
+        }
+        return YtmTrackStore.isVideoLiked(appContext, videoId);
+    }
+
     public static void onFavoriteAdded(long[] ids) {
         handleFavoriteChange(ids, true);
     }
@@ -310,6 +328,7 @@ public final class YtmBridge {
         if (videoId == null || videoId.isEmpty()) return;
         final Context ctx = appContext;
         if (ctx == null) return;
+        YtmTrackStore.setVideoLiked(ctx, videoId, like);
         BG_EXEC.execute(() -> {
             boolean ru = "ru".equalsIgnoreCase(Locale.getDefault().getLanguage());
             try {
@@ -355,14 +374,121 @@ public final class YtmBridge {
             final List<YtmApiClient.YtmItem> finalPlaylists = playlists;
             MAIN_HANDLER.post(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                List<String> labels = new ArrayList<>();
-                for (YtmApiClient.YtmItem pl : finalPlaylists) {
-                    labels.add("YT Music: " + pl.title);
-                }
-                labels.add(ru ? "Локальные плейлисты Samsung Music..." : "Local Samsung Music playlists...");
+                final float density = activity.getResources().getDisplayMetrics().density;
+                final int primaryColor = dark ? Color.WHITE : Color.parseColor("#121214");
+                final int secondaryColor = dark ? Color.parseColor("#9A9AA3") : Color.parseColor("#6E6E77");
+                final int thumbBgColor = dark ? Color.parseColor("#2A2A32") : Color.parseColor("#EAEAEF");
+                final int totalCount = finalPlaylists.size() + 1;
+
+                BaseAdapter playlistAdapter = new BaseAdapter() {
+                    @Override
+                    public int getCount() {
+                        return totalCount;
+                    }
+
+                    @Override
+                    public Object getItem(int position) {
+                        return position < finalPlaylists.size() ? finalPlaylists.get(position) : null;
+                    }
+
+                    @Override
+                    public long getItemId(int position) {
+                        return position;
+                    }
+
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        LinearLayout row;
+                        ImageView icon;
+                        TextView titleView;
+                        TextView subView;
+                        if (convertView instanceof LinearLayout) {
+                            row = (LinearLayout) convertView;
+                            icon = (ImageView) row.getChildAt(0);
+                            LinearLayout col = (LinearLayout) row.getChildAt(1);
+                            titleView = (TextView) col.getChildAt(0);
+                            subView = (TextView) col.getChildAt(1);
+                        } else {
+                            row = new LinearLayout(activity);
+                            row.setOrientation(LinearLayout.HORIZONTAL);
+                            row.setGravity(Gravity.CENTER_VERTICAL);
+                            int padH = Math.round(18 * density);
+                            int padV = Math.round(10 * density);
+                            row.setPadding(padH, padV, padH, padV);
+
+                            icon = new ImageView(activity);
+                            icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                            GradientDrawable bg = new GradientDrawable();
+                            bg.setColor(thumbBgColor);
+                            bg.setCornerRadius(Math.round(10 * density));
+                            icon.setBackground(bg);
+                            icon.setClipToOutline(true);
+                            int sz = Math.round(44 * density);
+                            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(sz, sz);
+                            icLp.rightMargin = Math.round(12 * density);
+                            row.addView(icon, icLp);
+
+                            LinearLayout col = new LinearLayout(activity);
+                            col.setOrientation(LinearLayout.VERTICAL);
+
+                            titleView = new TextView(activity);
+                            titleView.setTextColor(primaryColor);
+                            titleView.setTextSize(15f);
+                            titleView.setTypeface(null, Typeface.BOLD);
+                            titleView.setSingleLine(true);
+                            titleView.setEllipsize(TextUtils.TruncateAt.END);
+                            col.addView(titleView);
+
+                            subView = new TextView(activity);
+                            subView.setTextColor(secondaryColor);
+                            subView.setTextSize(12f);
+                            subView.setSingleLine(true);
+                            subView.setEllipsize(TextUtils.TruncateAt.END);
+                            col.addView(subView);
+
+                            row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        }
+
+                        if (position < finalPlaylists.size()) {
+                            YtmApiClient.YtmItem pl = finalPlaylists.get(position);
+                            titleView.setText(pl.title);
+                            subView.setText("YouTube Music");
+                            final String thumb = pl.thumbUrl;
+                            icon.setTag(thumb);
+                            if (thumb != null && !thumb.isEmpty()) {
+                                Bitmap cached = ART_BITMAP_CACHE.get(thumb);
+                                if (cached != null && !cached.isRecycled()) {
+                                    icon.setImageBitmap(cached);
+                                } else {
+                                    icon.setImageDrawable(null);
+                                    BG_EXEC.execute(() -> {
+                                        Bitmap bmp = downloadBitmapSync(thumb);
+                                        if (bmp != null) {
+                                            ART_BITMAP_CACHE.put(thumb, bmp);
+                                            MAIN_HANDLER.post(() -> {
+                                                if (thumb.equals(icon.getTag())) {
+                                                    icon.setImageBitmap(bmp);
+                                                }
+                                            });
+                                        }
+                                    });
+                                }
+                            } else {
+                                icon.setImageDrawable(null);
+                            }
+                        } else {
+                            titleView.setText(ru ? "Локальные плейлисты" : "Local playlists");
+                            subView.setText("Samsung Music");
+                            icon.setTag(null);
+                            icon.setImageResource(android.R.drawable.ic_menu_add);
+                        }
+                        return row;
+                    }
+                };
+
                 new AlertDialog.Builder(activity, dialogTheme)
                         .setTitle(ru ? "Добавить в плейлист" : "Add to playlist")
-                        .setItems(labels.toArray(new String[0]), (d, which) -> {
+                        .setAdapter(playlistAdapter, (d, which) -> {
                             if (which < finalPlaylists.size()) {
                                 YtmApiClient.YtmItem target = finalPlaylists.get(which);
                                 BG_EXEC.execute(() -> {

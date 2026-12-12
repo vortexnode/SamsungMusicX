@@ -29,12 +29,16 @@ public final class YtmTrackStore {
     private static final int LIST_TYPE_TRACK = 0x110001;
     private static final Pattern DURATION_PATTERN = Pattern.compile("^\\d{1,2}:\\d{2}(:\\d{2})?$");
     private static final String PREFS_TRACKS = "samsungmusicx_ytm_tracks";
+    private static final String KEY_LIKED_VIDEOS = "liked_video_ids";
     private static final Set<Long> KNOWN_YTM_IDS = ConcurrentHashMap.newKeySet();
     private static final Map<Long, String> TRACK_VIDEO_MAP = new ConcurrentHashMap<>();
     private static final Map<Long, String> TRACK_THUMB_MAP = new ConcurrentHashMap<>();
+    private static final Set<String> LIKED_VIDEO_IDS = ConcurrentHashMap.newKeySet();
 
     private static volatile String lastError = "";
     private static volatile boolean preloaded = false;
+    private static volatile boolean likedLoaded = false;
+    private static volatile boolean likedSyncStarted = false;
     private static volatile Context storeAppContext;
 
     private static final class ExistingRow {
@@ -527,5 +531,93 @@ public final class YtmTrackStore {
             return url.replaceAll("=w\\d+-h\\d+[^&]*", "=w544-h544-l90-rj");
         }
         return url;
+    }
+
+    public static boolean isVideoLiked(Context context, String videoId) {
+        if (videoId == null || videoId.isEmpty()) return false;
+        ensureLikedLoaded(context);
+        return LIKED_VIDEO_IDS.contains(videoId);
+    }
+
+    public static void setVideoLiked(Context context, String videoId, boolean liked) {
+        if (videoId == null || videoId.isEmpty()) return;
+        ensureLikedLoaded(context);
+        if (liked) {
+            LIKED_VIDEO_IDS.add(videoId);
+        } else {
+            LIKED_VIDEO_IDS.remove(videoId);
+        }
+        persistLikedSet(context);
+    }
+
+    public static void mergeLikedVideos(Context context, List<YtmApiClient.YtmItem> items) {
+        if (items == null || items.isEmpty()) return;
+        ensureLikedLoaded(context);
+        boolean changed = false;
+        for (YtmApiClient.YtmItem item : items) {
+            if (item != null && !item.videoId.isEmpty()) {
+                if (LIKED_VIDEO_IDS.add(item.videoId)) {
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            persistLikedSet(context);
+        }
+    }
+
+    public static void ensureLikedSyncedAsync(Context context) {
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        storeAppContext = app;
+        ensureLikedLoaded(app);
+        if (likedSyncStarted || !YtmAuthStore.isLoggedIn(app)) return;
+        likedSyncStarted = true;
+        new Thread(() -> {
+            try {
+                YtmApiClient.YtmPlaylistResult res = YtmApiClient.fetchPlaylistOrAlbum(app, "LM");
+                if (res != null && res.tracks != null && !res.tracks.isEmpty()) {
+                    Set<String> fresh = new HashSet<>();
+                    for (YtmApiClient.YtmItem item : res.tracks) {
+                        if (item != null && !item.videoId.isEmpty()) {
+                            fresh.add(item.videoId);
+                        }
+                    }
+                    if (!fresh.isEmpty()) {
+                        LIKED_VIDEO_IDS.clear();
+                        LIKED_VIDEO_IDS.addAll(fresh);
+                        persistLikedSet(app);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }, "YtmLikedSync").start();
+    }
+
+    private static void ensureLikedLoaded(Context context) {
+        if (likedLoaded) return;
+        Context app = context != null ? context.getApplicationContext() : storeAppContext;
+        if (app == null) return;
+        likedLoaded = true;
+        try {
+            SharedPreferences prefs = app.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE);
+            Set<String> saved = prefs.getStringSet(KEY_LIKED_VIDEOS, null);
+            if (saved != null) {
+                LIKED_VIDEO_IDS.addAll(saved);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void persistLikedSet(Context context) {
+        Context app = context != null ? context.getApplicationContext() : storeAppContext;
+        if (app == null) return;
+        try {
+            app.getSharedPreferences(PREFS_TRACKS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putStringSet(KEY_LIKED_VIDEOS, new HashSet<>(LIKED_VIDEO_IDS))
+                    .apply();
+        } catch (Throwable ignored) {
+        }
     }
 }
