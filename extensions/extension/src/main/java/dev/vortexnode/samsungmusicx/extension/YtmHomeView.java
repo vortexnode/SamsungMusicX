@@ -688,7 +688,7 @@ public final class YtmHomeView {
             }
             final List<YtmApiClient.YtmNotification> fList = list;
             final String fErr = err;
-            MAIN_HANDLER.post(() -> {
+            MAIN.post(() -> {
                 if (fErr != null) {
                     Toast.makeText(context, (ru ? "Ошибка: " : "Error: ") + fErr, Toast.LENGTH_SHORT).show();
                     return;
@@ -1027,7 +1027,7 @@ public final class YtmHomeView {
                     }
                     final List<YtmApiClient.YtmItem> fFound = found;
                     final String fErr = err;
-                    MAIN_HANDLER.post(() -> {
+                    MAIN.post(() -> {
                         if (seq != searchSeq[0] || !useYtm[0]) return;
                         ytmResults.clear();
                         if (fFound != null) ytmResults.addAll(fFound);
@@ -1047,7 +1047,7 @@ public final class YtmHomeView {
                     });
                 } else {
                     List<LocalTrack> found = queryLocalTracks(context, q);
-                    MAIN_HANDLER.post(() -> {
+                    MAIN.post(() -> {
                         if (seq != searchSeq[0] || useYtm[0]) return;
                         localResults.clear();
                         localResults.addAll(found);
