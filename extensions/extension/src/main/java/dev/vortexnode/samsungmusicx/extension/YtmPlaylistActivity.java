@@ -129,7 +129,6 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         pal = new Palette(dark);
-        applySystemBarsTheme();
 
         boolean ru = isRu();
         String browseId = getIntent().getStringExtra(EXTRA_BROWSE_ID);
@@ -236,6 +235,7 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         });
 
         setContentView(outerRoot);
+        applySystemBarsTheme();
         loadPlaylist(browseId, initialThumb);
     }
 
@@ -484,8 +484,10 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
         if (w == null) return;
         w.setStatusBarColor(pal.windowBg);
         w.setNavigationBarColor(pal.sheetBg);
-        if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController ctrl = w.getInsetsController();
+        try {
+            w.getDecorView();
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController ctrl = w.getInsetsController();
             if (ctrl != null) {
                 int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                         | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -496,6 +498,8 @@ public final class YtmPlaylistActivity extends Activity implements YtmBridge.Pla
             int flags = decor.getSystemUiVisibility();
             int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             decor.setSystemUiVisibility(pal.dark ? (flags & ~lightFlags) : (flags | lightFlags));
+            }
+        } catch (Throwable ignored) {
         }
     }
 
