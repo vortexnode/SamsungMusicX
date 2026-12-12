@@ -3,6 +3,7 @@ rootProject.name = "SamsungMusicX"
 pluginManagement {
     repositories {
         gradlePluginPortal()
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
         google()
         maven {
             name = "GitHubPackages"
@@ -19,6 +20,15 @@ pluginManagement {
 plugins {
     id("app.morphe.patches") version "2.1.0"
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+
+gradle.settingsEvaluated {
+    val repos = dependencyResolutionManagement.repositories
+    val gcs = repos.maven {
+        url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+    }
+    repos.remove(gcs)
+    repos.add(0, gcs)
 }
 
 settings {
