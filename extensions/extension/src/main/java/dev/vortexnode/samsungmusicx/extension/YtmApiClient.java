@@ -18,6 +18,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class YtmApiClient {
 
@@ -1155,7 +1158,7 @@ public final class YtmApiClient {
         List<YtmNotification> out = new ArrayList<>();
         if (context == null || !YtmAuthStore.isLoggedIn(context)) return out;
         try {
-            // 1. Collect user's YouTube Music followed/library artists & channel IDs (no FEmusic_home noise)
+            // 1. Collect user's YouTube Music followed/library artists & channel IDs
             Set<String> musicArtists = new HashSet<>();
             Set<String> musicChannels = new HashSet<>();
             collectUserMusicArtists(context, musicArtists, musicChannels);
@@ -1192,12 +1195,40 @@ public final class YtmApiClient {
             } catch (Throwable ignored) {
             }
 
-            if (!rawInbox.isEmpty()) {
-                return rawInbox;
+            // 3. Also include older items from get_notification_menu (deduplicated by videoId/browseId)
+            if (rawInbox.size() < 20) {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("context", buildWebContextJson());
+                    body.put("notificationsMenuRequestType", "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX");
+                    JSONObject root = postWebInnerTube(context, YT_NOTIF_MENU_URL, body);
+                    if (root != null) {
+                        collectNotificationsFiltered(root, rawInbox, seenKeys, musicArtists, musicChannels, true);
+                        String cont = extractContinuationToken(root);
+                        int pages = 0;
+                        Set<String> seenCont = new HashSet<>();
+                        while (cont != null && !cont.isEmpty() && !seenCont.contains(cont) && pages < 3 && rawInbox.size() < 60) {
+                            seenCont.add(cont);
+                            pages++;
+                            JSONObject nextBody = new JSONObject();
+                            nextBody.put("context", buildWebContextJson());
+                            nextBody.put("continuation", cont);
+                            JSONObject nextRoot = postWebInnerTube(context, YT_NOTIF_MENU_URL, nextBody);
+                            if (nextRoot == null) break;
+                            int before = rawInbox.size();
+                            collectNotificationsFiltered(nextRoot, rawInbox, seenKeys, musicArtists, musicChannels, true);
+                            if (rawInbox.size() == before) break;
+                            cont = extractContinuationToken(nextRoot);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
             }
 
-            // 3. Fallback: latest uploads from FEsubscriptions strictly filtered to user's YTM music channels/artists
-            if (!musicChannels.isEmpty() || !musicArtists.isEmpty()) {
+            out.addAll(rawInbox);
+
+            // 4. Add latest uploads from FEsubscriptions strictly filtered to user's YTM music channels/artists
+            if (out.size() < 15 && (!musicChannels.isEmpty() || !musicArtists.isEmpty())) {
                 try {
                     JSONObject subBody = new JSONObject();
                     subBody.put("context", buildWebContextJson());
@@ -1210,10 +1241,94 @@ public final class YtmApiClient {
                 } catch (Throwable ignored) {
                 }
             }
+
+            // 5. If still fewer than 5 items, fetch latest releases from user's own followed YTM library artists
+            if (out.size() < 5 && !musicChannels.isEmpty()) {
+                collectFollowedArtistReleases(context, musicChannels, out, seenKeys);
+            }
         } catch (Exception e) {
             throw new IOException(e.getMessage(), e);
         }
         return out;
+    }
+
+    private static void collectFollowedArtistReleases(Context context, Set<String> musicChannels,
+                                                      List<YtmNotification> out, Set<String> seenKeys) {
+        List<String> artistIds = new ArrayList<>();
+        for (String ch : musicChannels) {
+            if (ch != null && ch.startsWith("UC")) {
+                artistIds.add(ch);
+                if (artistIds.size() >= 10) break;
+            }
+        }
+        if (artistIds.isEmpty()) return;
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        List<Future<List<YtmNotification>>> futures = new ArrayList<>();
+        for (final String artistId : artistIds) {
+            futures.add(pool.submit(() -> {
+                List<YtmNotification> items = new ArrayList<>();
+                try {
+                    JSONObject root = postBrowse(context, artistId, null, null);
+                    if (root == null) return items;
+                    String artistName = extractArtistHeaderTitle(root);
+                    YtmHomeFeed parsed = new YtmHomeFeed();
+                    JSONObject slr = findSectionListRenderer(root);
+                    if (slr != null) {
+                        parseSections(slr.optJSONArray("contents"), parsed.sections);
+                    }
+                    int addedForArtist = 0;
+                    for (YtmSection sec : parsed.sections) {
+                        for (YtmItem it : sec.items) {
+                            if (it.title.isEmpty()) continue;
+                            boolean isRelease = it.browseId.startsWith("MPRE")
+                                    || it.browseId.startsWith("OLAK")
+                                    || !it.videoId.isEmpty();
+                            if (!isRelease) continue;
+                            String msg = artistName.isEmpty() ? it.title : (artistName + ": " + it.title);
+                            String sub = it.subtitle.isEmpty() ? sec.title : it.subtitle;
+                            items.add(new YtmNotification(msg, sub, it.thumbUrl, it.browseId, it.videoId, true));
+                            addedForArtist++;
+                            if (addedForArtist >= 2) break;
+                        }
+                        if (addedForArtist >= 2) break;
+                    }
+                } catch (Throwable ignored) {
+                }
+                return items;
+            }));
+        }
+        pool.shutdown();
+        for (Future<List<YtmNotification>> f : futures) {
+            try {
+                List<YtmNotification> list = f.get();
+                if (list != null) {
+                    for (YtmNotification n : list) {
+                        String dedup = !n.videoId.isEmpty() ? ("v:" + n.videoId)
+                                : (!n.browseId.isEmpty() ? ("b:" + n.browseId) : (n.title + "|" + n.timeText));
+                        if (seenKeys.add(dedup)) {
+                            out.add(n);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String extractArtistHeaderTitle(JSONObject root) {
+        JSONObject header = root.optJSONObject("header");
+        if (header == null) return "";
+        JSONObject imm = header.optJSONObject("musicImmersiveHeaderRenderer");
+        if (imm != null) {
+            String t = readRuns(imm.optJSONObject("title"));
+            if (!t.isEmpty()) return t;
+        }
+        JSONObject vis = header.optJSONObject("musicVisualHeaderRenderer");
+        if (vis != null) {
+            String t = readRuns(vis.optJSONObject("title"));
+            if (!t.isEmpty()) return t;
+        }
+        return extractPlaylistTitle(root);
     }
 
     private static void collectSubscriptionMusicVideos(Object node, List<YtmNotification> out,
@@ -1247,7 +1362,7 @@ public final class YtmApiClient {
                     }
                     if (isMusic && !title.isEmpty() && !videoId.isEmpty()) {
                         String msg = channelName.isEmpty() ? title : (channelName + ": " + title);
-                        String key = msg + "|" + time;
+                        String key = "v:" + videoId;
                         if (seenKeys.add(key)) {
                             out.add(new YtmNotification(msg, time, thumb, "", videoId, true));
                         }
@@ -1504,7 +1619,8 @@ public final class YtmApiClient {
                                 continue;
                             }
                         }
-                        String key = msg + "|" + time;
+                        String key = !videoId.isEmpty() ? ("v:" + videoId)
+                                : (!browseId.isEmpty() ? ("b:" + browseId + "|" + time) : (msg + "|" + time));
                         if (seenKeys.add(key)) {
                             out.add(new YtmNotification(msg, time, thumb, browseId, videoId, read));
                         }
