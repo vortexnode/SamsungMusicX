@@ -281,9 +281,9 @@ public final class YtmPlaylistActivity extends Activity {
         executor.execute(() -> {
             List<ImportParser.ParsedEntry> entries = new ArrayList<>();
             for (YtmApiClient.YtmItem item : currentResult.tracks) {
-                entries.add(new ImportParser.ParsedEntry(item.subtitle, item.title));
+                entries.add(new ImportParser.ParsedEntry(item.title, item.subtitle, currentResult.title, ""));
             }
-            TrackMatcher.MatchReport report = TrackMatcher.matchTracks(this, entries);
+            TrackMatcher.MatchResult report = TrackMatcher.matchTracks(this, entries);
             int affected = 0;
             if (!report.matchedTrackIds.isEmpty()) {
                 if (choice == 0) {
