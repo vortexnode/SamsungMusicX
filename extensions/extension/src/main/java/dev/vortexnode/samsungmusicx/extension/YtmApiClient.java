@@ -1296,7 +1296,7 @@ public final class YtmApiClient {
         if (raw == null) return;
         String clean = raw.trim().toLowerCase(Locale.US);
         if (clean.length() < 3) return;
-        if (clean.matches("^\d{4}$") || clean.matches("^\d+.*")) return;
+        if (clean.matches("^\\d{4}$") || clean.matches("^\\d+.*")) return;
         if (clean.equals("альбом") || clean.equals("сингл") || clean.equals("album")
                 || clean.equals("single") || clean.equals("ep") || clean.equals("плейлист")
                 || clean.equals("playlist") || clean.equals("youtube music")
