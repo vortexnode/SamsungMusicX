@@ -408,45 +408,7 @@ public final class YtmSettingsActivity extends Activity {
                     }
             ));
             bodyLayout.addView(card);
-        }
-    }
-
-    private String qualityLabel(boolean ru) {
-        String q = YtmSettingsStore.getAudioQuality(this);
-        if (YtmSettingsStore.QUALITY_LOW.equals(q)) {
-            return ru ? "Экономия (до 64 kbps)" : "Data saver (up to 64 kbps)";
-        }
-        if (YtmSettingsStore.QUALITY_MEDIUM.equals(q)) {
-            return ru ? "Среднее (128 kbps)" : "Medium (128 kbps)";
-        }
-        return ru ? "Высокое (до 256 kbps)" : "High (up to 256 kbps)";
-    }
-
-    private void showQualityDialog() {
-        boolean ru = isRu();
-        String[] labels = ru
-                ? new String[]{"Высокое (до 256 kbps)", "Среднее (128 kbps)", "Экономия трафика (до 64 kbps)"}
-                : new String[]{"High (up to 256 kbps)", "Medium (128 kbps)", "Data saver (up to 64 kbps)"};
-        String[] values = new String[]{
-                YtmSettingsStore.QUALITY_HIGH,
-                YtmSettingsStore.QUALITY_MEDIUM,
-                YtmSettingsStore.QUALITY_LOW
-        };
-        String cur = YtmSettingsStore.getAudioQuality(this);
-        int checked = 0;
-        for (int i = 0; i < values.length; i++) {
-            if (values[i].equals(cur)) {
-                checked = i;
-                break;
-            }
-        }
-        new AlertDialog.Builder(this)
-                .setTitle(ru ? "Качество аудио" : "Audio quality")
-                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
-                    YtmSettingsStore.setAudioQuality(this, values[which]);
-                    dialog.dismiss();
-                    renderPage(currentPage);
-                } else if (page == PAGE_SMART_DOWNLOADS) {
+        } else if (page == PAGE_SMART_DOWNLOADS) {
             headerTitleView.setText(ru ? "Умные загрузки" : "Smart downloads");
 
             LinearLayout topCard = createCard(cardColor);
@@ -578,7 +540,45 @@ public final class YtmSettingsActivity extends Activity {
                     this::showSmartCleanupActionDialog
             ));
             bodyLayout.addView(mgmtCard);
-        })
+        }
+    }
+
+    private String qualityLabel(boolean ru) {
+        String q = YtmSettingsStore.getAudioQuality(this);
+        if (YtmSettingsStore.QUALITY_LOW.equals(q)) {
+            return ru ? "Экономия (до 64 kbps)" : "Data saver (up to 64 kbps)";
+        }
+        if (YtmSettingsStore.QUALITY_MEDIUM.equals(q)) {
+            return ru ? "Среднее (128 kbps)" : "Medium (128 kbps)";
+        }
+        return ru ? "Высокое (до 256 kbps)" : "High (up to 256 kbps)";
+    }
+
+    private void showQualityDialog() {
+        boolean ru = isRu();
+        String[] labels = ru
+                ? new String[]{"Высокое (до 256 kbps)", "Среднее (128 kbps)", "Экономия трафика (до 64 kbps)"}
+                : new String[]{"High (up to 256 kbps)", "Medium (128 kbps)", "Data saver (up to 64 kbps)"};
+        String[] values = new String[]{
+                YtmSettingsStore.QUALITY_HIGH,
+                YtmSettingsStore.QUALITY_MEDIUM,
+                YtmSettingsStore.QUALITY_LOW
+        };
+        String cur = YtmSettingsStore.getAudioQuality(this);
+        int checked = 0;
+        for (int i = 0; i < values.length; i++) {
+            if (values[i].equals(cur)) {
+                checked = i;
+                break;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(ru ? "Качество аудио" : "Audio quality")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    YtmSettingsStore.setAudioQuality(this, values[which]);
+                    dialog.dismiss();
+                    renderPage(currentPage);
+                })
                 .setNegativeButton(ru ? "Отмена" : "Cancel", null)
                 .show();
     }
