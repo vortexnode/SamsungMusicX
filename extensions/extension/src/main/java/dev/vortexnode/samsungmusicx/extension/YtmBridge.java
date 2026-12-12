@@ -3,9 +3,12 @@ package dev.vortexnode.samsungmusicx.extension;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 
@@ -70,7 +73,7 @@ public final class YtmBridge {
                 }
             }
             if (videoId != null && !videoId.isEmpty()) {
-                String streamUrl = YtmStreamProxy.getStreamUrl(context, videoId);
+                String streamUrl = resolveAndWarmStream(context, videoId);
                 if (!streamUrl.isEmpty()) {
                     return Uri.parse(streamUrl);
                 }
@@ -83,12 +86,32 @@ public final class YtmBridge {
         if (path != null && path.startsWith("ytm://")) {
             String videoId = path.substring(6);
             if (!videoId.isEmpty()) {
-                String streamUrl = YtmStreamProxy.getStreamUrl(null, videoId);
+                String streamUrl = resolveAndWarmStream(YtmStreamProxy.getAppContext(), videoId);
                 if (!streamUrl.isEmpty()) {
                     return streamUrl;
                 }
             }
         }
         return path;
+    }
+
+    private static String resolveAndWarmStream(Context context, String videoId) {
+        String streamUrl = YtmStreamProxy.getStreamUrl(context, videoId);
+        if (streamUrl.isEmpty()) {
+            showDiagnosticToast(context, "YTM proxy error: " + YtmStreamProxy.getLastError());
+            return "";
+        }
+        if (!YtmStreamProxy.preResolve(videoId)) {
+            showDiagnosticToast(context, "YTM stream error: " + YtmStreamProxy.getLastError());
+        }
+        return streamUrl;
+    }
+
+    private static void showDiagnosticToast(Context context, String msg) {
+        Context ctx = context != null ? context.getApplicationContext() : YtmStreamProxy.getAppContext();
+        if (ctx == null || msg == null || msg.isEmpty()) return;
+        new Handler(Looper.getMainLooper()).post(() ->
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+        );
     }
 }

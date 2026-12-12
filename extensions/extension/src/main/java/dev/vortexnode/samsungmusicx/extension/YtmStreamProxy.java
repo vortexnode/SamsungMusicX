@@ -1,6 +1,8 @@
 package dev.vortexnode.samsungmusicx.extension;
 
 import android.content.Context;
+import android.net.Uri;
+import android.os.Build;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -23,44 +25,176 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/**
+ * Local HTTP proxy for streaming YouTube Music audio into Samsung Music's MediaPlayer.
+ * Client parameters, endpoints, visitorData handling, pcm2 check, and 10 MiB range cap
+ * are aligned with MorpheApp/morphe-patches (ClientType, PlayerRoutes, VisitorIdRequester,
+ * StreamingDataRequest, SpoofVideoStreamsPatch).
+ */
 public final class YtmStreamProxy {
 
-    private static final String PLAYER_URL_YT = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
-    private static final String PLAYER_URL_YTM = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false";
-
-    private static final String UA_VR =
-            "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 14; en_US; Quest 3; Build/UP1A.231005.007; Cronet/122.0.6261.105)";
-    private static final String UA_IOS =
-            "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)";
-    private static final String UA_MUSIC =
-            "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; en_US) gzip";
-    private static final String UA_WEB =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
+    private static final String YT_API_BASE = "https://youtubei.googleapis.com/youtubei/v1/";
     private static final long CACHE_TTL_MS = 3L * 60L * 60L * 1000L;
+    private static final long MAX_STREAM_RANGE_LENGTH = 10L * 1024L * 1024L;
+
+    private static final class ClientSpec {
+        final String key;
+        final int id;
+        final String clientName;
+        final String clientVersion;
+        final String deviceMake;
+        final String deviceModel;
+        final String osName;
+        final String osVersion;
+        final String androidSdkVersion;
+        final String userAgent;
+        final boolean usePlayerEndpoint;
+
+        ClientSpec(
+                String key,
+                int id,
+                String clientName,
+                String clientVersion,
+                String deviceMake,
+                String deviceModel,
+                String osName,
+                String osVersion,
+                String androidSdkVersion,
+                String userAgent,
+                boolean usePlayerEndpoint
+        ) {
+            this.key = key;
+            this.id = id;
+            this.clientName = clientName;
+            this.clientVersion = clientVersion;
+            this.deviceMake = deviceMake;
+            this.deviceModel = deviceModel;
+            this.osName = osName;
+            this.osVersion = osVersion;
+            this.androidSdkVersion = androidSdkVersion;
+            this.userAgent = userAgent;
+            this.usePlayerEndpoint = usePlayerEndpoint;
+        }
+    }
+
+    private static final ClientSpec CLIENT_VISIONOS = new ClientSpec(
+            "VISIONOS_1_02",
+            101,
+            "VISIONOS",
+            "1.02",
+            "Apple",
+            "RealityDevice14,1",
+            "visionOS",
+            "26.6.1",
+            null,
+            "com.google.visionosyoutube/1.02 (RealityDevice14,1; U; CPU visionOS 26_6_1 like Mac OS X; en_US) gzip",
+            true
+    );
+
+    private static final ClientSpec CLIENT_VR_DASH = new ClientSpec(
+            "ANDROID_VR_DASH",
+            28,
+            "ANDROID_VR",
+            "1.64.34",
+            "Pico",
+            "A8110",
+            "Android",
+            "10",
+            "29",
+            "com.google.android.apps.youtube.vr.pico/1.64.34 (Linux; U; Android 10; en_US; A8110; Build/5.13.7)",
+            true
+    );
+
+    private static final ClientSpec CLIENT_MUSIC_REEL = new ClientSpec(
+            "ANDROID_MUSIC_REEL",
+            21,
+            "ANDROID_MUSIC",
+            "9.05.52",
+            Build.MANUFACTURER,
+            Build.MODEL,
+            "Android",
+            Build.VERSION.RELEASE,
+            String.valueOf(Build.VERSION.SDK_INT),
+            "com.google.android.apps.youtube.music/9.05.52 (Linux; U; Android "
+                    + Build.VERSION.RELEASE + "; en_US; " + Build.MODEL + "; Build/" + Build.ID + ") gzip",
+            false
+    );
+
+    private static final ClientSpec CLIENT_MUSIC_NO_SDK = new ClientSpec(
+            "ANDROID_MUSIC_NO_SDK",
+            21,
+            "ANDROID_MUSIC",
+            "7.12.52",
+            Build.MANUFACTURER,
+            Build.MODEL,
+            "Android",
+            Build.VERSION.RELEASE,
+            null,
+            "com.google.android.apps.youtube.music/7.12.52 (Linux; U; Android " + Build.VERSION.RELEASE + ") gzip",
+            true
+    );
+
+    private static final ClientSpec CLIENT_CREATOR = new ClientSpec(
+            "ANDROID_CREATOR",
+            14,
+            "ANDROID_CREATOR",
+            "26.10.000",
+            "Google",
+            "Pixel 10 Pro XL",
+            "Android",
+            "16",
+            "36",
+            "com.google.android.apps.youtube.creator/26.10.000 (Linux; U; Android 16; en_US; Pixel 10 Pro XL; Build/BD3A.251005.003.W3)",
+            true
+    );
+
+    private static final ClientSpec[] CLIENT_CHAIN = new ClientSpec[]{
+            CLIENT_VISIONOS,
+            CLIENT_VR_DASH,
+            CLIENT_MUSIC_REEL,
+            CLIENT_MUSIC_NO_SDK,
+            CLIENT_CREATOR
+    };
 
     private static final class CachedStream {
         final String url;
         final String userAgent;
         final String mimeType;
+        final long contentLength;
         final long expiresAtMs;
 
-        CachedStream(String url, String userAgent, String mimeType, long expiresAtMs) {
+        CachedStream(String url, String userAgent, String mimeType, long contentLength, long expiresAtMs) {
             this.url = url;
             this.userAgent = userAgent;
             this.mimeType = mimeType;
+            this.contentLength = contentLength;
             this.expiresAtMs = expiresAtMs;
         }
     }
 
-    private static final Map<String, CachedStream> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, CachedStream> STREAM_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, String> VISITOR_CACHE = new ConcurrentHashMap<>();
     private static final ExecutorService WORKERS = Executors.newCachedThreadPool();
 
     private static volatile Context appContext;
     private static volatile ServerSocket serverSocket;
     private static volatile int port = -1;
+    private static volatile String lastError = "";
 
     private YtmStreamProxy() {
+    }
+
+    public static String getLastError() {
+        return lastError;
+    }
+
+    public static Context getAppContext() {
+        return appContext;
+    }
+
+    public static boolean preResolve(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return false;
+        return resolveStream(videoId, false) != null;
     }
 
     public static synchronized int ensureStarted(Context context) {
@@ -79,6 +213,7 @@ public final class YtmStreamProxy {
             acceptThread.start();
             return port;
         } catch (IOException e) {
+            lastError = "socket:" + e.getMessage();
             return -1;
         }
     }
@@ -141,29 +276,31 @@ public final class YtmStreamProxy {
                 return;
             }
 
-            CachedStream stream = resolveStream(appContext, videoId, false);
+            CachedStream stream = resolveStream(videoId, false);
             if (stream == null) {
-                sendError(out, 502, "No stream");
+                sendError(out, 502, lastError.isEmpty() ? "No stream" : lastError);
                 return;
             }
 
-            HttpURLConnection conn = openUpstream(stream, method, rangeHeader);
+            String effectiveRange = clampRangeHeader(rangeHeader);
+            HttpURLConnection conn = openUpstream(stream, method, effectiveRange);
             int code = conn.getResponseCode();
             if (code == 403 || code == 410) {
                 conn.disconnect();
-                CACHE.remove(videoId);
-                stream = resolveStream(appContext, videoId, true);
+                STREAM_CACHE.remove(videoId);
+                stream = resolveStream(videoId, true);
                 if (stream == null) {
-                    sendError(out, 502, "Stream expired");
+                    sendError(out, 502, lastError.isEmpty() ? "Stream expired" : lastError);
                     return;
                 }
-                conn = openUpstream(stream, method, rangeHeader);
+                conn = openUpstream(stream, method, effectiveRange);
                 code = conn.getResponseCode();
             }
 
             if (code >= 400) {
+                lastError = "upstream:" + code;
                 conn.disconnect();
-                sendError(out, code, "Upstream error");
+                sendError(out, code, "Upstream " + code);
                 return;
             }
 
@@ -172,6 +309,11 @@ public final class YtmStreamProxy {
                 contentType = stream.mimeType;
             }
             String contentLength = conn.getHeaderField("Content-Length");
+            if ((contentLength == null || contentLength.isEmpty())
+                    && effectiveRange == null
+                    && stream.contentLength > 0) {
+                contentLength = String.valueOf(stream.contentLength);
+            }
             String contentRange = conn.getHeaderField("Content-Range");
 
             StringBuilder hdr = new StringBuilder();
@@ -202,6 +344,31 @@ public final class YtmStreamProxy {
         }
     }
 
+    private static String clampRangeHeader(String rangeHeader) {
+        if (rangeHeader == null || rangeHeader.isEmpty()) return null;
+        String lower = rangeHeader.toLowerCase(Locale.US).trim();
+        if (!lower.startsWith("bytes=")) return rangeHeader;
+        String spec = lower.substring(6).trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) return rangeHeader;
+        try {
+            String startStr = spec.substring(0, dash).trim();
+            String endStr = spec.substring(dash + 1).trim();
+            if (startStr.isEmpty()) return rangeHeader;
+            long start = Long.parseLong(startStr);
+            if (endStr.isEmpty()) {
+                return "bytes=" + start + "-" + (start + MAX_STREAM_RANGE_LENGTH - 1);
+            }
+            long end = Long.parseLong(endStr);
+            if (end - start + 1 > MAX_STREAM_RANGE_LENGTH) {
+                end = start + MAX_STREAM_RANGE_LENGTH - 1;
+            }
+            return "bytes=" + start + "-" + end;
+        } catch (NumberFormatException e) {
+            return rangeHeader;
+        }
+    }
+
     private static HttpURLConnection openUpstream(CachedStream stream, String method, String rangeHeader)
             throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(stream.url).openConnection();
@@ -226,102 +393,165 @@ public final class YtmStreamProxy {
         out.flush();
     }
 
-    private static CachedStream resolveStream(Context context, String videoId, boolean forceRefresh) {
+    private static CachedStream resolveStream(String videoId, boolean forceRefresh) {
         if (!forceRefresh) {
-            CachedStream cached = CACHE.get(videoId);
+            CachedStream cached = STREAM_CACHE.get(videoId);
             if (cached != null && System.currentTimeMillis() < cached.expiresAtMs) {
                 return cached;
             }
         }
-        CachedStream resolved = fetchPlayerStream(context, videoId, "ANDROID_VR");
-        if (resolved == null) {
-            resolved = fetchPlayerStream(context, videoId, "IOS");
+        StringBuilder errs = new StringBuilder();
+        for (ClientSpec spec : CLIENT_CHAIN) {
+            CachedStream candidate = fetchWithVisitorRetry(spec, videoId, errs);
+            if (candidate != null && verifyUpstreamPlayable(candidate, errs, spec.key)) {
+                lastError = "";
+                STREAM_CACHE.put(videoId, candidate);
+                return candidate;
+            }
         }
-        if (resolved == null) {
-            resolved = fetchPlayerStream(context, videoId, "ANDROID_MUSIC");
-        }
-        if (resolved == null && context != null && YtmAuthStore.isLoggedIn(context)) {
-            resolved = fetchPlayerStream(context, videoId, "WEB_REMIX");
-        }
-        if (resolved != null) {
-            CACHE.put(videoId, resolved);
-        }
-        return resolved;
+        lastError = errs.toString();
+        return null;
     }
 
-    private static CachedStream fetchPlayerStream(Context context, String videoId, String clientType) {
-        try {
-            JSONObject client = new JSONObject();
-            String ua;
-            String clientId;
-            String clientVer;
-            String targetUrl = PLAYER_URL_YT;
-            if ("ANDROID_VR".equals(clientType)) {
-                clientVer = "1.60.19";
-                clientId = "28";
-                client.put("clientName", "ANDROID_VR");
-                client.put("clientVersion", clientVer);
-                client.put("deviceMake", "Oculus");
-                client.put("deviceModel", "Quest 3");
-                client.put("androidSdkVersion", 34);
-                client.put("osName", "Android");
-                client.put("osVersion", "14");
-                ua = UA_VR;
-            } else if ("IOS".equals(clientType)) {
-                clientVer = "19.45.4";
-                clientId = "5";
-                client.put("clientName", "IOS");
-                client.put("clientVersion", clientVer);
-                client.put("deviceMake", "Apple");
-                client.put("deviceModel", "iPhone16,2");
-                client.put("osName", "iPhone");
-                client.put("osVersion", "18.1.0.22B83");
-                ua = UA_IOS;
-            } else if ("ANDROID_MUSIC".equals(clientType)) {
-                clientVer = "7.29.52";
-                clientId = "21";
-                client.put("clientName", "ANDROID_MUSIC");
-                client.put("clientVersion", clientVer);
-                client.put("androidSdkVersion", 34);
-                client.put("osName", "Android");
-                client.put("osVersion", "14");
-                ua = UA_MUSIC;
-                targetUrl = PLAYER_URL_YTM;
-            } else {
-                clientVer = "1.20241106.01.00";
-                clientId = "67";
-                client.put("clientName", "WEB_REMIX");
-                client.put("clientVersion", clientVer);
-                ua = UA_WEB;
-                targetUrl = PLAYER_URL_YTM;
+    private static CachedStream fetchWithVisitorRetry(ClientSpec spec, String videoId, StringBuilder errs) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String visitorId = getOrFetchVisitorId(spec, attempt > 0);
+            PlayerFetchResult res = fetchPlayerStream(spec, videoId, visitorId, errs);
+            if (res == null) {
+                return null;
             }
-            client.put("hl", "en");
-            client.put("gl", "US");
+            if (res.pcm2Attestation) {
+                VISITOR_CACHE.remove(spec.key);
+                if (attempt == 0) continue;
+                appendErr(errs, spec.key + ":pcm2");
+                return null;
+            }
+            return res.stream;
+        }
+        return null;
+    }
 
-            JSONObject ctx = new JSONObject();
-            ctx.put("client", client);
+    private static final class PlayerFetchResult {
+        final CachedStream stream;
+        final boolean pcm2Attestation;
+
+        PlayerFetchResult(CachedStream stream, boolean pcm2Attestation) {
+            this.stream = stream;
+            this.pcm2Attestation = pcm2Attestation;
+        }
+    }
+
+    private static String getOrFetchVisitorId(ClientSpec spec, boolean forceRefresh) {
+        if (!forceRefresh) {
+            String cached = VISITOR_CACHE.get(spec.key);
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
+            }
+        }
+        try {
+            String url = YT_API_BASE + "visitor_id?prettyPrint=false&fields=responseContext.visitorData";
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Accept-Language", "en-GB, en;q=0.9");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("User-Agent", spec.userAgent);
+            conn.setRequestProperty("X-YouTube-Client-Name", String.valueOf(spec.id));
+            conn.setRequestProperty("X-YouTube-Client-Version", spec.clientVersion);
 
             JSONObject body = new JSONObject();
-            body.put("context", ctx);
-            body.put("videoId", videoId);
-            body.put("contentCheckOk", true);
-            body.put("racyCheckOk", true);
+            JSONObject context = new JSONObject();
+            context.put("client", buildClientJson(spec, null));
+            JSONObject user = new JSONObject();
+            user.put("lockedSafetyMode", false);
+            context.put("user", user);
+            body.put("context", context);
 
-            HttpURLConnection conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            if (code == 200) {
+                String json = readAll(conn.getInputStream());
+                conn.disconnect();
+                JSONObject root = new JSONObject(json);
+                JSONObject rc = root.optJSONObject("responseContext");
+                if (rc != null) {
+                    String vd = rc.optString("visitorData", "");
+                    if (!vd.isEmpty()) {
+                        VISITOR_CACHE.put(spec.key, vd);
+                        return vd;
+                    }
+                }
+            } else {
+                conn.disconnect();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static JSONObject buildClientJson(ClientSpec spec, String visitorId) throws Exception {
+        JSONObject client = new JSONObject();
+        client.put("deviceMake", spec.deviceMake);
+        client.put("deviceModel", spec.deviceModel);
+        client.put("clientName", spec.clientName);
+        client.put("clientVersion", spec.clientVersion);
+        if (visitorId != null && !visitorId.isEmpty()) {
+            client.put("visitorData", visitorId);
+        }
+        client.put("osName", spec.osName);
+        client.put("osVersion", spec.osVersion);
+        if (spec.androidSdkVersion != null && !spec.androidSdkVersion.isEmpty()) {
+            client.put("androidSdkVersion", spec.androidSdkVersion);
+        }
+        client.put("hl", "en");
+        client.put("gl", "US");
+        return client;
+    }
+
+    private static PlayerFetchResult fetchPlayerStream(
+            ClientSpec spec,
+            String videoId,
+            String visitorId,
+            StringBuilder errs
+    ) {
+        try {
+            String endpoint = spec.usePlayerEndpoint
+                    ? YT_API_BASE + "player?prettyPrint=false"
+                    : YT_API_BASE + "reel/reel_item_watch?prettyPrint=false";
+
+            JSONObject context = new JSONObject();
+            context.put("client", buildClientJson(spec, visitorId));
+
+            JSONObject body = new JSONObject();
+            body.put("context", context);
+            if (spec.usePlayerEndpoint) {
+                body.put("videoId", videoId);
+                body.put("contentCheckOk", true);
+                body.put("racyCheckOk", true);
+            } else {
+                JSONObject pr = new JSONObject();
+                pr.put("videoId", videoId);
+                pr.put("contentCheckOk", true);
+                pr.put("racyCheckOk", true);
+                body.put("playerRequest", pr);
+                body.put("disablePlayerResponse", false);
+            }
+
+            HttpURLConnection conn = (HttpURLConnection) new URL(endpoint).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(20000);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
             conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            conn.setRequestProperty("User-Agent", ua);
-            conn.setRequestProperty("X-YouTube-Client-Name", clientId);
-            conn.setRequestProperty("X-YouTube-Client-Version", clientVer);
-            if ("WEB_REMIX".equals(clientType) && context != null && YtmAuthStore.isLoggedIn(context)) {
-                String auth = YtmAuthStore.buildSapisidHashAuth(context);
-                if (!auth.isEmpty()) conn.setRequestProperty("Authorization", auth);
-                conn.setRequestProperty("Cookie", YtmAuthStore.getCookies(context));
-                conn.setRequestProperty("Origin", "https://music.youtube.com");
-                conn.setRequestProperty("X-Origin", "https://music.youtube.com");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("User-Agent", spec.userAgent);
+            conn.setRequestProperty("X-YouTube-Client-Name", String.valueOf(spec.id));
+            conn.setRequestProperty("X-YouTube-Client-Version", spec.clientVersion);
+            if (visitorId != null && !visitorId.isEmpty()) {
+                conn.setRequestProperty("X-Goog-Visitor-Id", visitorId);
             }
 
             try (OutputStream os = conn.getOutputStream()) {
@@ -329,6 +559,7 @@ public final class YtmStreamProxy {
             }
             int code = conn.getResponseCode();
             if (code >= 400) {
+                appendErr(errs, spec.key + ":HTTP" + code);
                 conn.disconnect();
                 return null;
             }
@@ -336,26 +567,120 @@ public final class YtmStreamProxy {
             conn.disconnect();
 
             JSONObject root = new JSONObject(json);
-            JSONObject sd = root.optJSONObject("streamingData");
-            if (sd == null) return null;
+            JSONObject rc = root.optJSONObject("responseContext");
+            if (rc != null) {
+                String newVd = rc.optString("visitorData", "");
+                if (!newVd.isEmpty()) {
+                    VISITOR_CACHE.put(spec.key, newVd);
+                }
+            }
+
+            JSONObject playerResp = spec.usePlayerEndpoint
+                    ? root
+                    : root.optJSONObject("playerResponse");
+            if (playerResp == null) {
+                appendErr(errs, spec.key + ":noPlayerResp");
+                return null;
+            }
+
+            JSONObject playability = playerResp.optJSONObject("playabilityStatus");
+            if (playability != null) {
+                String status = playability.optString("status", "");
+                if (!"OK".equals(status)) {
+                    appendErr(errs, spec.key + ":" + status);
+                    return null;
+                }
+            }
+
+            JSONObject sd = playerResp.optJSONObject("streamingData");
+            if (sd == null) {
+                appendErr(errs, spec.key + ":noSD");
+                return null;
+            }
 
             JSONArray adaptive = sd.optJSONArray("adaptiveFormats");
+            if ("VISIONOS".equals(spec.clientName) && hasPcm2Challenge(adaptive)) {
+                return new PlayerFetchResult(null, true);
+            }
+
             JSONObject best = pickBestAudioFormat(adaptive);
             if (best == null) {
                 best = pickBestAudioFormat(sd.optJSONArray("formats"));
             }
-            if (best == null) return null;
+            if (best == null) {
+                appendErr(errs, spec.key + ":noAudioUrl");
+                return null;
+            }
 
             String url = best.optString("url", "");
-            if (url.isEmpty()) return null;
+            if (url.isEmpty()) {
+                appendErr(errs, spec.key + ":emptyUrl");
+                return null;
+            }
             String mime = best.optString("mimeType", "audio/mp4");
             int semi = mime.indexOf(';');
             if (semi > 0) mime = mime.substring(0, semi).trim();
 
-            return new CachedStream(url, ua, mime, System.currentTimeMillis() + CACHE_TTL_MS);
-        } catch (Throwable ignored) {
+            long clen = parseContentLength(best, url);
+            return new PlayerFetchResult(
+                    new CachedStream(url, spec.userAgent, mime, clen, System.currentTimeMillis() + CACHE_TTL_MS),
+                    false
+            );
+        } catch (Throwable t) {
+            appendErr(errs, spec.key + ":" + t.getClass().getSimpleName());
             return null;
         }
+    }
+
+    private static boolean hasPcm2Challenge(JSONArray adaptive) {
+        if (adaptive == null) return false;
+        for (int i = 0; i < adaptive.length(); i++) {
+            JSONObject fmt = adaptive.optJSONObject(i);
+            if (fmt == null) continue;
+            String url = fmt.optString("url", "");
+            if (url.isEmpty()) continue;
+            try {
+                if ("yes".equals(Uri.parse(url).getQueryParameter("pcm2"))) {
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static boolean verifyUpstreamPlayable(CachedStream stream, StringBuilder errs, String clientKey) {
+        HttpURLConnection conn = null;
+        try {
+            conn = openUpstream(stream, "GET", "bytes=0-1");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            int code = conn.getResponseCode();
+            if (code == 200 || code == 206) {
+                return true;
+            }
+            appendErr(errs, clientKey + ":up" + code);
+            return false;
+        } catch (Throwable t) {
+            appendErr(errs, clientKey + ":upErr");
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static long parseContentLength(JSONObject fmt, String url) {
+        try {
+            String cl = fmt.optString("contentLength", "");
+            if (!cl.isEmpty()) return Long.parseLong(cl);
+        } catch (Throwable ignored) {
+        }
+        try {
+            String clParam = Uri.parse(url).getQueryParameter("clen");
+            if (clParam != null && !clParam.isEmpty()) return Long.parseLong(clParam);
+        } catch (Throwable ignored) {
+        }
+        return -1L;
     }
 
     private static JSONObject pickBestAudioFormat(JSONArray arr) {
@@ -386,6 +711,11 @@ public final class YtmStreamProxy {
             }
         }
         return bestMp4 != null ? bestMp4 : bestOther;
+    }
+
+    private static void appendErr(StringBuilder sb, String item) {
+        if (sb.length() > 0) sb.append(',');
+        sb.append(item);
     }
 
     private static String readAll(InputStream is) throws IOException {
